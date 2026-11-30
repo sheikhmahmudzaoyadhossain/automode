@@ -230,7 +230,14 @@ export function App() {
   const handleDeleteQueueItem = async (queueId: string) => {
     setBusyItemId(queueId);
     try {
+      const target = queue.find((q) => q.id === queueId);
       await supabase.from('automation_queue').delete().eq('id', queueId);
+      if (target && target.upload_status !== 'uploaded') {
+        await supabase
+          .from('scraped_history')
+          .delete()
+          .eq('source_post_url', target.source_post_url);
+      }
       await refreshAll();
     } finally {
       setBusyItemId(null);

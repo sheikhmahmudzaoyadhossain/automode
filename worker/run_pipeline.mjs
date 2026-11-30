@@ -226,11 +226,6 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
         headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
         body: JSON.stringify(toInsert),
       });
-      await sbFetch('scraped_history', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify(toInsert.map((i) => ({ source_post_url: i.source_post_url }))),
-      });
     }
 
     await sbFetch(`automation_sources?id=eq.${source.id}`, {
@@ -306,6 +301,11 @@ async function uploadItem(item, settings) {
         error_message: null,
         updated_at: new Date().toISOString(),
       }),
+    });
+    await sbFetch('scraped_history', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      body: JSON.stringify({ source_post_url: item.source_post_url }),
     });
     await addLog('UPLOADER', 'success', `Uploaded "${item.title}" (${parts.length} parts) -> ${destinationUrl}`);
   } catch (err) {

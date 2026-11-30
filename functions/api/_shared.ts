@@ -383,11 +383,6 @@ export async function scrapeSource(
         headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
         body: JSON.stringify(toInsert),
       });
-      await sbFetch(env, 'scraped_history', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify(toInsert.map((i) => ({ source_post_url: i.source_post_url }))),
-      });
       inserted = toInsert.length;
     }
 
@@ -487,6 +482,12 @@ export async function uploadQueueItem(
         }),
       }
     );
+
+    await sbFetch(env, 'scraped_history', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      body: JSON.stringify({ source_post_url: item.source_post_url }),
+    });
 
     await addLog(
       env,
