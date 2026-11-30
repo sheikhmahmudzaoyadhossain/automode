@@ -1,9 +1,13 @@
 import { useState } from 'react';
-import { Check, Copy, Download, ExternalLink } from 'lucide-react';
-import type { AutomationQueueItem } from '../types/automation';
+import { Check, CheckCircle2, Copy, Download, ExternalLink } from 'lucide-react';
+import type { AutomationQueueItem, AutomationSettings } from '../types/automation';
+import { StageToggle } from './StageToggle';
 
 interface DirectLinksViewProps {
   queue: AutomationQueueItem[];
+  settings: AutomationSettings | null;
+  onToggleAutoLink: () => Promise<void>;
+  onApproveLink: (queueId: string) => Promise<void>;
 }
 
 function downloadTxt(filename: string, content: string) {
@@ -16,7 +20,12 @@ function downloadTxt(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
-export function DirectLinksView({ queue }: DirectLinksViewProps) {
+export function DirectLinksView({
+  queue,
+  settings,
+  onToggleAutoLink,
+  onApproveLink,
+}: DirectLinksViewProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const uploaded = queue.filter((q) => Boolean(q.destination_url));
 
@@ -41,13 +50,20 @@ export function DirectLinksView({ queue }: DirectLinksViewProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
-        <div>
-          <h2 className="text-sm font-bold text-white">
-            Generated Direct Links ({uploaded.length})
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Shareable /v/:id URLs with rich thumbnail link previews.
-          </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-white">
+              Direct Links ({uploaded.length})
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Shareable /v/:id URLs with rich thumbnail link previews.
+            </p>
+          </div>
+          <StageToggle
+            label="Direct Links"
+            isAuto={settings?.auto_link ?? true}
+            onToggle={onToggleAutoLink}
+          />
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -97,6 +113,20 @@ export function DirectLinksView({ queue }: DirectLinksViewProps) {
               </div>
 
               <div className="flex items-center gap-2">
+                {item.link_status !== 'ready' ? (
+                  <button
+                    type="button"
+                    onClick={() => onApproveLink(item.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve Link
+                  </button>
+                ) : (
+                  <span className="rounded-md bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-300">
+                    READY
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => handleCopy(item.id, item.destination_url!)}

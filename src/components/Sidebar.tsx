@@ -13,6 +13,8 @@ interface SidebarProps {
   activeTab: NavTab;
   onSelect: (tab: NavTab) => void;
   queueCount: number;
+  siteName: string;
+  siteLogoUrl: string;
 }
 
 const NAV_ITEMS: Array<{
@@ -29,15 +31,31 @@ const NAV_ITEMS: Array<{
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-export function Sidebar({ activeTab, onSelect, queueCount }: SidebarProps) {
+export function Sidebar({
+  activeTab,
+  onSelect,
+  queueCount,
+  siteName,
+  siteLogoUrl,
+}: SidebarProps) {
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800/80 bg-[#0b1120]">
       <div className="flex h-16 items-center gap-3 border-b border-slate-800/80 px-5">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-          <Zap className="h-5 w-5" />
-        </div>
-        <div>
-          <div className="text-sm font-bold tracking-tight text-white">AutoMode</div>
+        {siteLogoUrl ? (
+          <img
+            src={siteLogoUrl}
+            alt={siteName}
+            className="h-9 w-9 shrink-0 rounded-xl border border-slate-700 object-cover"
+          />
+        ) : (
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+            <Zap className="h-5 w-5" />
+          </div>
+        )}
+        <div className="min-w-0">
+          <div className="truncate text-sm font-bold tracking-tight text-white">
+            {siteName || 'AutoMode'}
+          </div>
           <div className="text-[11px] font-medium text-slate-500">Videoulta Engine</div>
         </div>
       </div>

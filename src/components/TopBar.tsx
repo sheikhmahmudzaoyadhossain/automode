@@ -4,6 +4,7 @@ import type { NavTab } from '../types/automation';
 
 interface TopBarProps {
   activeTab: NavTab;
+  siteName: string;
   masterAutoMode: boolean;
   scanIntervalMinutes: number;
   running: boolean;
@@ -12,7 +13,7 @@ interface TopBarProps {
 }
 
 const TAB_TITLES: Record<NavTab, string> = {
-  scraper: 'Scraper & Pipeline',
+  scraper: 'Scrape Website',
   uploader: 'Auto Uploader',
   links: 'Direct Links',
   telegram: 'Telegram Bot',
@@ -22,6 +23,7 @@ const TAB_TITLES: Record<NavTab, string> = {
 
 export function TopBar({
   activeTab,
+  siteName,
   masterAutoMode,
   scanIntervalMinutes,
   running,
@@ -48,13 +50,12 @@ export function TopBar({
   return (
     <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800/80 bg-[#0b1120]/90 px-6 backdrop-blur">
       <div className="flex items-center gap-2 text-sm">
-        <span className="text-slate-500">AutoMode</span>
+        <span className="text-slate-500">{siteName || 'AutoMode'}</span>
         <span className="text-slate-600">/</span>
         <span className="font-semibold text-white">{TAB_TITLES[activeTab]}</span>
       </div>
 
       <div className="flex items-center gap-3">
-        {/* 30-Min Auto-Scan Countdown Badge */}
         <div className="hidden items-center gap-2 rounded-full border border-slate-800 bg-[#090d16] px-3 py-1.5 text-xs text-slate-300 sm:flex">
           <Clock className="h-3.5 w-3.5 text-emerald-400" />
           <span>
@@ -64,7 +65,6 @@ export function TopBar({
           </span>
         </div>
 
-        {/* Glowing AUTO MODE Master Toggle */}
         <button
           type="button"
           onClick={onToggleAutoMode}
@@ -82,7 +82,6 @@ export function TopBar({
           AUTO MODE {masterAutoMode ? 'ON' : 'OFF'}
         </button>
 
-        {/* Manual Run Now Trigger */}
         <button
           type="button"
           disabled={running}

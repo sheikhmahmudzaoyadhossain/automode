@@ -29,6 +29,7 @@ export interface AutomationQueueItem {
   destination_video_id: string | null;
   destination_url: string | null;
   upload_status: 'pending' | 'uploaded' | 'failed';
+  link_status: 'pending' | 'ready';
   telegram_status: 'pending' | 'posted' | 'failed';
   telegram_message_id: string | null;
   facebook_status: 'pending' | 'disabled';
@@ -40,7 +41,9 @@ export interface AutomationQueueItem {
 export interface AutomationSettings {
   id: number;
   master_auto_mode: boolean;
+  auto_scrape: boolean;
   auto_upload: boolean;
+  auto_link: boolean;
   auto_telegram: boolean;
   auto_facebook: boolean;
   skip_duplicates: boolean;
@@ -48,6 +51,11 @@ export interface AutomationSettings {
   telegram_bot_token: string;
   telegram_chat_id: string;
   telegram_delay_seconds: number;
+  site_name: string;
+  site_logo_url: string;
+  dest_site_url: string;
+  dest_supabase_url: string;
+  dest_supabase_service_key: string;
   updated_at: string;
 }
 

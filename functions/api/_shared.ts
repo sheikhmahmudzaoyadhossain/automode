@@ -31,6 +31,7 @@ export interface AutomationQueueItem {
   destination_video_id: string | null;
   destination_url: string | null;
   upload_status: 'pending' | 'uploaded' | 'failed';
+  link_status: 'pending' | 'ready';
   telegram_status: 'pending' | 'posted' | 'failed';
   telegram_message_id: string | null;
   facebook_status: string;
@@ -40,7 +41,9 @@ export interface AutomationQueueItem {
 export interface AutomationSettings {
   id: number;
   master_auto_mode: boolean;
+  auto_scrape: boolean;
   auto_upload: boolean;
+  auto_link: boolean;
   auto_telegram: boolean;
   auto_facebook: boolean;
   skip_duplicates: boolean;
@@ -48,6 +51,11 @@ export interface AutomationSettings {
   telegram_bot_token: string;
   telegram_chat_id: string;
   telegram_delay_seconds: number;
+  site_name: string;
+  site_logo_url: string;
+  dest_site_url: string;
+  dest_supabase_url: string;
+  dest_supabase_service_key: string;
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {
@@ -108,6 +116,36 @@ export async function sbFetch<T = unknown>(
   return (text ? JSON.parse(text) : null) as T;
 }
 
+export async function destSbFetch<T = unknown>(
+  settings: AutomationSettings,
+  path: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const destUrl = (settings.dest_supabase_url || '').trim().replace(/\/+$/, '');
+  const destKey = (settings.dest_supabase_service_key || '').trim();
+  if (!destUrl || !destKey) {
+    throw new Error(
+      'Destination Supabase URL or Service Role Key is not configured. Open Settings -> Destination Website & Supabase Connection.'
+    );
+  }
+  const res = await fetch(`${destUrl}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: destKey,
+      Authorization: `Bearer ${destKey}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation',
+      ...(init.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Destination Supabase error (${res.status}): ${text}`);
+  }
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
 export async function addLog(
   env: Env,
   stage: 'SCRAPER' | 'UPLOADER' | 'LINK' | 'TELEGRAM' | 'SCHEDULER',
@@ -120,7 +158,7 @@ export async function addLog(
       body: JSON.stringify({ stage, level, message }),
     });
   } catch {
-    // Non-fatal logging failure
+    // Non-fatal
   }
 }
 
@@ -174,8 +212,7 @@ const VIDEO_HOSTS = [
 
 function isVideoSrc(src: string): boolean {
   const lower = src.toLowerCase();
-  if (isDirectVideo(lower)) return true;
-  return VIDEO_HOSTS.some((h) => lower.includes(h));
+  return isDirectVideo(lower) || VIDEO_HOSTS.some((h) => lower.includes(h));
 }
 
 function extractVideosFromHtml(html: string): string[] {
@@ -228,11 +265,14 @@ export async function scrapeSource(
   let skipped = 0;
 
   try {
-    const existingRows = await sbFetch<{ source_post_url: string }[]>(
-      env,
-      'automation_queue?select=source_post_url'
-    );
-    const existingUrls = new Set(existingRows.map((r) => r.source_post_url));
+    const [queueRows, historyRows] = await Promise.all([
+      sbFetch<{ source_post_url: string }[]>(env, 'automation_queue?select=source_post_url'),
+      sbFetch<{ source_post_url: string }[]>(env, 'scraped_history?select=source_post_url'),
+    ]);
+    const existingUrls = new Set([
+      ...queueRows.map((r) => r.source_post_url),
+      ...historyRows.map((r) => r.source_post_url),
+    ]);
 
     const candidates: Array<{
       source_post_url: string;
@@ -313,6 +353,7 @@ export async function scrapeSource(
         thumbnail_url: item.thumbnail_url,
         video_parts: item.video_parts,
         upload_status: 'pending',
+        link_status: 'pending',
         telegram_status: 'pending',
         facebook_status: 'pending',
       });
@@ -323,6 +364,11 @@ export async function scrapeSource(
         method: 'POST',
         headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
         body: JSON.stringify(toInsert),
+      });
+      await sbFetch(env, 'scraped_history', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+        body: JSON.stringify(toInsert.map((i) => ({ source_post_url: i.source_post_url }))),
       });
       inserted = toInsert.length;
     }
@@ -357,14 +403,17 @@ export async function scrapeSource(
 
 export async function uploadQueueItem(
   env: Env,
-  item: AutomationQueueItem
+  item: AutomationQueueItem,
+  settings: AutomationSettings
 ): Promise<AutomationQueueItem> {
   const { siteBaseUrl } = getConfig(env);
+  const destSiteBase = (settings.dest_site_url || siteBaseUrl).trim().replace(/\/+$/, '');
+
   try {
     const baseSlug = slugify(item.title) || 'video';
     const slug = `${baseSlug}-${Math.random().toString(36).substring(2, 7)}`;
 
-    const [createdVideo] = await sbFetch<Array<{ id: string }>>(env, 'videos', {
+    const [createdVideo] = await destSbFetch<Array<{ id: string }>>(settings, 'videos', {
       method: 'POST',
       body: JSON.stringify({
         title: item.title || 'Official Collection',
@@ -383,7 +432,7 @@ export async function uploadQueueItem(
     });
 
     if (!createdVideo?.id) {
-      throw new Error('Failed to insert video into dekhbi-naki videos table');
+      throw new Error('Failed to insert video into destination videos table');
     }
 
     const parts = Array.isArray(item.video_parts) ? item.video_parts : [];
@@ -396,13 +445,14 @@ export async function uploadQueueItem(
         thumbnail_url: null,
         sort_order: idx,
       }));
-      await sbFetch(env, 'sub_videos', {
+      await destSbFetch(settings, 'sub_videos', {
         method: 'POST',
         body: JSON.stringify(subRows),
       });
     }
 
-    const destinationUrl = `${siteBaseUrl}/v/${createdVideo.id}`;
+    const destinationUrl = `${destSiteBase}/v/${createdVideo.id}`;
+    const nextLinkStatus = settings.auto_link ? 'ready' : 'pending';
 
     const [updated] = await sbFetch<AutomationQueueItem[]>(
       env,
@@ -413,6 +463,7 @@ export async function uploadQueueItem(
           destination_video_id: createdVideo.id,
           destination_url: destinationUrl,
           upload_status: 'uploaded',
+          link_status: nextLinkStatus,
           error_message: null,
           updated_at: new Date().toISOString(),
         }),

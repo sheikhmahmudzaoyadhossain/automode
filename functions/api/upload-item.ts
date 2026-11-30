@@ -1,4 +1,5 @@
 import {
+  getSettings,
   jsonResponse,
   requireAuth,
   sbFetch,
@@ -15,15 +16,18 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const body = (await context.request.json()) as { queueId?: string };
     if (!body.queueId) return jsonResponse({ error: 'queueId is required' }, 400);
 
-    const rows = await sbFetch<AutomationQueueItem[]>(
-      context.env,
-      `automation_queue?id=eq.${encodeURIComponent(body.queueId)}&limit=1`
-    );
+    const [rows, settings] = await Promise.all([
+      sbFetch<AutomationQueueItem[]>(
+        context.env,
+        `automation_queue?id=eq.${encodeURIComponent(body.queueId)}&limit=1`
+      ),
+      getSettings(context.env),
+    ]);
     if (!rows || rows.length === 0) {
       return jsonResponse({ error: 'Queue item not found' }, 404);
     }
 
-    const updated = await uploadQueueItem(context.env, rows[0]);
+    const updated = await uploadQueueItem(context.env, rows[0], settings);
     return jsonResponse({ ok: true, item: updated });
   } catch (err) {
     return jsonResponse(

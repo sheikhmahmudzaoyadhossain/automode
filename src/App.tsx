@@ -45,6 +45,11 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const name = settings?.site_name?.trim() || 'AutoMode';
+    document.title = `${name} — Video Automation Control Panel`;
+  }, [settings?.site_name]);
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
@@ -88,7 +93,24 @@ export function App() {
     showToast(`Auto Mode turned ${next ? 'ON' : 'OFF'}`);
   };
 
-  const handleRunStage = async (stage: 'all' | 'scrape' | 'upload' | 'telegram') => {
+  const handleToggleStageAuto = async (
+    field: 'auto_scrape' | 'auto_upload' | 'auto_link' | 'auto_telegram'
+  ) => {
+    if (!settings) return;
+    const next = !settings[field];
+    const { error } = await supabase
+      .from('automation_settings')
+      .update({ [field]: next, updated_at: new Date().toISOString() })
+      .eq('id', 1);
+    if (error) {
+      showToast(error.message);
+      return;
+    }
+    setSettings({ ...settings, [field]: next });
+    showToast(`${field.replace('auto_', '').toUpperCase()} set to ${next ? 'AUTO' : 'MANUAL'}`);
+  };
+
+  const handleRunStage = async (stage: 'all' | 'scrape' | 'upload' | 'link' | 'telegram') => {
     setRunning(true);
     try {
       await callApi('/api/run-pipeline', { stage });
@@ -142,11 +164,23 @@ export function App() {
     try {
       await callApi('/api/upload-item', { queueId });
       await refreshAll();
-      showToast('Video uploaded to Dekhbi-Naki!');
+      showToast('Video uploaded to destination!');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyItemId(null);
+    }
+  };
+
+  const handleApproveLink = async (queueId: string) => {
+    const { error } = await supabase
+      .from('automation_queue')
+      .update({ link_status: 'ready', updated_at: new Date().toISOString() })
+      .eq('id', queueId);
+    if (error) showToast(error.message);
+    else {
+      await refreshAll();
+      showToast('Direct link approved for sharing & Telegram.');
     }
   };
 
@@ -186,7 +220,10 @@ export function App() {
   };
 
   const handleClearLogs = async () => {
-    await supabase.from('automation_logs').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+    await supabase
+      .from('automation_logs')
+      .delete()
+      .neq('id', '00000000-0000-0000-0000-000000000000');
     await refreshAll();
   };
 
@@ -203,14 +240,23 @@ export function App() {
   }
 
   const pendingCount = queue.filter((q) => q.upload_status === 'pending').length;
+  const siteName = settings?.site_name || 'AutoMode';
+  const siteLogoUrl = settings?.site_logo_url || '';
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#090d16] text-slate-100">
-      <Sidebar activeTab={activeTab} onSelect={setActiveTab} queueCount={pendingCount} />
+      <Sidebar
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+        queueCount={pendingCount}
+        siteName={siteName}
+        siteLogoUrl={siteLogoUrl}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
           activeTab={activeTab}
+          siteName={siteName}
           masterAutoMode={settings?.master_auto_mode ?? true}
           scanIntervalMinutes={settings?.scan_interval_minutes ?? 30}
           running={running}
@@ -233,10 +279,19 @@ export function App() {
               onManualTelegram={handleManualTelegram}
               onDeleteQueueItem={handleDeleteQueueItem}
               onRunStage={handleRunStage}
+              onToggleStageAuto={handleToggleStageAuto}
+              onOpenSettings={() => setActiveTab('settings')}
             />
           )}
 
-          {activeTab === 'links' && <DirectLinksView queue={queue} />}
+          {activeTab === 'links' && (
+            <DirectLinksView
+              queue={queue}
+              settings={settings}
+              onToggleAutoLink={() => handleToggleStageAuto('auto_link')}
+              onApproveLink={handleApproveLink}
+            />
+          )}
 
           {activeTab === 'telegram' && (
             <TelegramBotView
@@ -254,6 +309,8 @@ export function App() {
                 await refreshAll();
                 showToast('Test post sent to Telegram!');
               }}
+              onToggleAutoTelegram={() => handleToggleStageAuto('auto_telegram')}
+              onPostNow={handleManualTelegram}
             />
           )}
 

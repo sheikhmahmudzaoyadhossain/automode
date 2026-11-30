@@ -7,6 +7,7 @@ import {
   Link2,
   Plus,
   Send,
+  Settings,
   Trash2,
   UploadCloud,
   X,
@@ -16,6 +17,7 @@ import type {
   AutomationSettings,
   AutomationSource,
 } from '../types/automation';
+import { StageToggle } from './StageToggle';
 
 interface DashboardViewProps {
   mode: 'scraper' | 'uploader';
@@ -30,9 +32,14 @@ interface DashboardViewProps {
   onManualTelegram: (queueId: string) => Promise<void>;
   onDeleteQueueItem: (queueId: string) => Promise<void>;
   onRunStage: (stage: 'scrape' | 'upload' | 'telegram') => Promise<void>;
+  onToggleStageAuto: (field: 'auto_scrape' | 'auto_upload') => Promise<void>;
+  onOpenSettings: () => void;
 }
 
-function getOverallStatus(item: AutomationQueueItem): {
+function getOverallStatus(
+  item: AutomationQueueItem,
+  settings: AutomationSettings | null
+): {
   label: string;
   classes: string;
 } {
@@ -49,15 +56,36 @@ function getOverallStatus(item: AutomationQueueItem): {
     };
   }
   if (item.upload_status === 'uploaded') {
+    if (item.link_status !== 'ready' || settings?.auto_telegram === false) {
+      return {
+        label: 'WAITING APPROVAL',
+        classes: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+      };
+    }
     return {
       label: 'PROCESSING',
       classes: 'border-sky-500/30 bg-sky-500/15 text-sky-300',
+    };
+  }
+  if (settings?.auto_upload === false) {
+    return {
+      label: 'WAITING APPROVAL',
+      classes: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
     };
   }
   return {
     label: 'QUEUED',
     classes: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
   };
+}
+
+function getHostLabel(urlStr: string | undefined): string {
+  if (!urlStr) return 'dekhbi-naki.pages.dev';
+  try {
+    return new URL(urlStr).host;
+  } catch {
+    return urlStr;
+  }
 }
 
 export function DashboardView({
@@ -73,6 +101,8 @@ export function DashboardView({
   onManualTelegram,
   onDeleteQueueItem,
   onRunStage,
+  onToggleStageAuto,
+  onOpenSettings,
 }: DashboardViewProps) {
   const [showAddModal, setShowAddModal] = useState(false);
   const [newName, setNewName] = useState('');
@@ -100,87 +130,125 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      {/* Saved Websites & Ingestion Bar */}
-      <section className="rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <h2 className="text-sm font-bold text-white">Saved Websites &amp; Ingestion</h2>
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-              <CheckCircle2 className="h-3 w-3" />
-              {settings?.skip_duplicates !== false ? 'Skip Duplicates' : 'Duplicates Allowed'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            {mode === 'uploader' && pendingUploadCount > 0 && (
+      {mode === 'scraper' ? (
+        /* Scrape Website Section (ONLY source websites) */
+        <section className="rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-sm font-bold text-white">Scrape Website</h2>
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
+                {settings?.skip_duplicates !== false ? 'Skip Duplicates' : 'Duplicates Allowed'}
+              </span>
+              <StageToggle
+                label="Scraper"
+                isAuto={settings?.auto_scrape ?? true}
+                onToggle={() => onToggleStageAuto('auto_scrape')}
+              />
+            </div>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onRunStage('upload')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-300 transition hover:bg-violet-500/25"
+                onClick={() => onRunStage('scrape')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
               >
-                <UploadCloud className="h-3.5 w-3.5" />
-                Upload Pending ({pendingUploadCount})
+                <Globe className="h-3.5 w-3.5" />
+                Scan Now
               </button>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-slate-700 transition hover:bg-slate-700"
+              >
+                <Plus className="h-3.5 w-3.5 text-emerald-400" />
+                Add Website
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2.5">
+            {sources.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                No source websites saved yet. Click &ldquo;+ Add Website&rdquo; to add one.
+              </div>
+            ) : (
+              sources.map((src) => (
+                <div
+                  key={src.id}
+                  className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-xs"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      src.status === 'error'
+                        ? 'bg-rose-400'
+                        : src.auto_scan
+                        ? 'bg-emerald-400'
+                        : 'bg-slate-500'
+                    }`}
+                  />
+                  <Globe className="h-3.5 w-3.5 text-slate-400" />
+                  <span className="font-semibold text-slate-200">{src.name}</span>
+                  <span className="hidden max-w-[200px] truncate text-slate-500 sm:inline">
+                    {src.url}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSourceScan(src)}
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                      src.auto_scan
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {src.auto_scan ? 'AUTO' : 'PAUSED'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSource(src.id)}
+                    title="Remove website"
+                    className="text-slate-500 transition hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))
             )}
+          </div>
+        </section>
+      ) : (
+        /* Auto Uploader Header (NO source websites list; clean destination pill + stage toggle) */
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-sm font-bold text-white">Auto Uploader</h2>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+              Target: {getHostLabel(settings?.dest_site_url)}
+            </span>
             <button
               type="button"
-              onClick={() => setShowAddModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-slate-700 transition hover:bg-slate-700"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-white"
             >
-              <Plus className="h-3.5 w-3.5 text-emerald-400" />
-              Add Website
+              <Settings className="h-3.5 w-3.5" />
+              Configure in Settings
             </button>
+            <StageToggle
+              label="Auto Uploader"
+              isAuto={settings?.auto_upload ?? true}
+              onToggle={() => onToggleStageAuto('auto_upload')}
+            />
           </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2.5">
-          {sources.length === 0 ? (
-            <div className="text-xs text-slate-500">
-              No source websites saved yet. Click &ldquo;+ Add Website&rdquo; to add one.
-            </div>
-          ) : (
-            sources.map((src) => (
-              <div
-                key={src.id}
-                className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-xs"
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    src.status === 'error'
-                      ? 'bg-rose-400'
-                      : src.auto_scan
-                      ? 'bg-emerald-400'
-                      : 'bg-slate-500'
-                  }`}
-                />
-                <Globe className="h-3.5 w-3.5 text-slate-400" />
-                <span className="font-semibold text-slate-200">{src.name}</span>
-                <span className="hidden max-w-[200px] truncate text-slate-500 sm:inline">
-                  {src.url}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onToggleSourceScan(src)}
-                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                    src.auto_scan
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {src.auto_scan ? 'AUTO' : 'PAUSED'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteSource(src.id)}
-                  title="Remove website"
-                  className="text-slate-500 transition hover:text-rose-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))
+          {pendingUploadCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onRunStage('upload')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-300 transition hover:bg-violet-500/25"
+            >
+              <UploadCloud className="h-3.5 w-3.5" />
+              Upload Pending ({pendingUploadCount})
+            </button>
           )}
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* 4 Connected Pipeline Status Cards */}
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -253,12 +321,12 @@ export function DashboardView({
               {queue.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                    Queue is empty. Click &ldquo;Run Now&rdquo; to scrape your saved websites.
+                    Queue is empty. Only brand-new future posts will appear here.
                   </td>
                 </tr>
               ) : (
                 queue.map((item) => {
-                  const badge = getOverallStatus(item);
+                  const badge = getOverallStatus(item, settings);
                   const busy = busyItemId === item.id;
                   return (
                     <tr key={item.id} className="transition hover:bg-slate-800/25">
@@ -327,7 +395,7 @@ export function DashboardView({
                               onClick={() => onManualUpload(item.id)}
                               className="rounded-lg border border-violet-500/30 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-300 hover:bg-violet-500/25 disabled:opacity-50"
                             >
-                              Upload
+                              Approve / Upload
                             </button>
                           )}
                           {item.upload_status === 'uploaded' &&

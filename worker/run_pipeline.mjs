@@ -1,6 +1,6 @@
 /**
  * AutoMode 30-Minute Background Worker (Node 20+ ESM, zero external deps)
- * Runs via GitHub Actions cron ('* /30 * * * *') or manually (`node worker/run_pipeline.mjs`).
+ * Supports Dual-Supabase Architecture + Per-Stage Auto/Manual Gates + scraped_history.
  */
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
@@ -26,6 +26,29 @@ async function sbFetch(path, init = {}) {
   });
   if (!res.ok) {
     throw new Error(`Supabase ${res.status}: ${await res.text()}`);
+  }
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
+}
+
+async function destSbFetch(settings, path, init = {}) {
+  const destUrl = (settings.dest_supabase_url || '').trim().replace(/\/+$/, '');
+  const destKey = (settings.dest_supabase_service_key || '').trim();
+  if (!destUrl || !destKey) {
+    throw new Error('Destination Supabase URL or Service Role Key is not configured in automation_settings.');
+  }
+  const res = await fetch(`${destUrl}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: destKey,
+      Authorization: `Bearer ${destKey}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation',
+      ...(init.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Destination Supabase ${res.status}: ${await res.text()}`);
   }
   const txt = await res.text();
   return txt ? JSON.parse(txt) : null;
@@ -115,8 +138,15 @@ async function scrapeSource(source, skipDuplicates) {
   });
 
   try {
-    const existingRows = await sbFetch('automation_queue?select=source_post_url');
-    const existingUrls = new Set(existingRows.map((r) => r.source_post_url));
+    const [queueRows, historyRows] = await Promise.all([
+      sbFetch('automation_queue?select=source_post_url'),
+      sbFetch('scraped_history?select=source_post_url'),
+    ]);
+    const existingUrls = new Set([
+      ...queueRows.map((r) => r.source_post_url),
+      ...historyRows.map((r) => r.source_post_url),
+    ]);
+
     const candidates = [];
     const baseUrl = source.url.replace(/\/+$/, '');
     const isBlogger = source.source_type === 'blogger' || baseUrl.includes('blogspot.com');
@@ -167,6 +197,7 @@ async function scrapeSource(source, skipDuplicates) {
         thumbnail_url: item.thumbnail_url,
         video_parts: item.video_parts,
         upload_status: 'pending',
+        link_status: 'pending',
         telegram_status: 'pending',
         facebook_status: 'pending',
       });
@@ -177,6 +208,11 @@ async function scrapeSource(source, skipDuplicates) {
         method: 'POST',
         headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
         body: JSON.stringify(toInsert),
+      });
+      await sbFetch('scraped_history', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+        body: JSON.stringify(toInsert.map((i) => ({ source_post_url: i.source_post_url }))),
       });
     }
 
@@ -203,10 +239,11 @@ async function scrapeSource(source, skipDuplicates) {
   }
 }
 
-async function uploadItem(item) {
+async function uploadItem(item, settings) {
+  const destSiteBase = (settings.dest_site_url || SITE_BASE_URL).trim().replace(/\/+$/, '');
   try {
     const slug = `${slugify(item.title) || 'video'}-${Math.random().toString(36).substring(2, 7)}`;
-    const [created] = await sbFetch('videos', {
+    const [created] = await destSbFetch(settings, 'videos', {
       method: 'POST',
       body: JSON.stringify({
         title: item.title || 'Official Collection',
@@ -226,7 +263,7 @@ async function uploadItem(item) {
 
     const parts = Array.isArray(item.video_parts) ? item.video_parts : [];
     if (parts.length > 0) {
-      await sbFetch('sub_videos', {
+      await destSbFetch(settings, 'sub_videos', {
         method: 'POST',
         body: JSON.stringify(
           parts.map((url, idx) => ({
@@ -241,13 +278,14 @@ async function uploadItem(item) {
       });
     }
 
-    const destinationUrl = `${SITE_BASE_URL}/v/${created.id}`;
+    const destinationUrl = `${destSiteBase}/v/${created.id}`;
     await sbFetch(`automation_queue?id=eq.${item.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
         destination_video_id: created.id,
         destination_url: destinationUrl,
         upload_status: 'uploaded',
+        link_status: settings.auto_link ? 'ready' : 'pending',
         error_message: null,
         updated_at: new Date().toISOString(),
       }),
@@ -343,21 +381,35 @@ async function main() {
 
   await addLog('SCHEDULER', 'info', 'Running 30-min auto-scan pipeline...');
 
-  const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
-  for (const src of sources) {
-    await scrapeSource(src, settings.skip_duplicates);
+  if (settings.auto_scrape) {
+    const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
+    for (const src of sources) {
+      await scrapeSource(src, settings.skip_duplicates);
+    }
   }
 
   if (settings.auto_upload) {
     const pendingUploads = await sbFetch('automation_queue?upload_status=eq.pending&order=created_at.asc&limit=15');
     for (const item of pendingUploads) {
-      await uploadItem(item);
+      await uploadItem(item, settings);
+    }
+  }
+
+  if (settings.auto_link) {
+    const pendingLinks = await sbFetch(
+      'automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc&limit=15'
+    );
+    for (const item of pendingLinks) {
+      await sbFetch(`automation_queue?id=eq.${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ link_status: 'ready', updated_at: new Date().toISOString() }),
+      });
     }
   }
 
   if (settings.auto_telegram) {
     const pendingTg = await sbFetch(
-      'automation_queue?upload_status=eq.uploaded&telegram_status=eq.pending&order=created_at.asc&limit=15'
+      'automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&order=created_at.asc&limit=15'
     );
     const delayMs = Math.max(Number(settings.telegram_delay_seconds) || 3.5, 1) * 1000;
     for (let i = 0; i < pendingTg.length; i++) {

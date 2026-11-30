@@ -18,24 +18,30 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (!ok) return jsonResponse({ error: 'Unauthorized' }, 401);
 
     const body = (await context.request.json().catch(() => ({}))) as {
-      stage?: 'all' | 'scrape' | 'upload' | 'telegram';
+      stage?: 'all' | 'scrape' | 'upload' | 'link' | 'telegram';
       batchLimit?: number;
     };
     const stage = body.stage || 'all';
     const batchLimit = Math.min(Math.max(body.batchLimit ?? 10, 1), 25);
 
     const settings = await getSettings(context.env);
-    await addLog(context.env, 'SCHEDULER', 'info', `Manual pipeline run started (stage=${stage}).`);
+    await addLog(context.env, 'SCHEDULER', 'info', `Pipeline run started (stage=${stage}).`);
 
     const summary = {
       scraped: 0,
       inserted: 0,
       skipped: 0,
       uploaded: 0,
+      linksApproved: 0,
       posted: 0,
     };
 
-    if (stage === 'all' || stage === 'scrape') {
+    const runScrape = stage === 'scrape' || (stage === 'all' && settings.auto_scrape);
+    const runUpload = stage === 'upload' || (stage === 'all' && settings.auto_upload);
+    const runLink = stage === 'link' || (stage === 'all' && settings.auto_link);
+    const runTelegram = stage === 'telegram' || (stage === 'all' && settings.auto_telegram);
+
+    if (runScrape) {
       const sources = await sbFetch<AutomationSource[]>(
         context.env,
         'automation_sources?auto_scan=eq.true&order=created_at.asc'
@@ -48,21 +54,35 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }
     }
 
-    if (stage === 'all' || stage === 'upload') {
+    if (runUpload) {
       const pendingUploads = await sbFetch<AutomationQueueItem[]>(
         context.env,
         `automation_queue?upload_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
       );
       for (const item of pendingUploads) {
-        await uploadQueueItem(context.env, item);
+        await uploadQueueItem(context.env, item, settings);
         summary.uploaded++;
       }
     }
 
-    if (stage === 'all' || stage === 'telegram') {
+    if (runLink) {
+      const pendingLinks = await sbFetch<AutomationQueueItem[]>(
+        context.env,
+        `automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
+      );
+      for (const item of pendingLinks) {
+        await sbFetch(context.env, `automation_queue?id=eq.${item.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ link_status: 'ready', updated_at: new Date().toISOString() }),
+        });
+        summary.linksApproved++;
+      }
+    }
+
+    if (runTelegram) {
       const pendingTelegram = await sbFetch<AutomationQueueItem[]>(
         context.env,
-        `automation_queue?upload_status=eq.uploaded&telegram_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
+        `automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
       );
       for (let i = 0; i < pendingTelegram.length; i++) {
         await postQueueItemToTelegram(context.env, pendingTelegram[i], settings);

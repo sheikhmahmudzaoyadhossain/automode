@@ -1,12 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { Save, Send } from 'lucide-react';
 import type { AutomationQueueItem, AutomationSettings } from '../types/automation';
+import { StageToggle } from './StageToggle';
 
 interface TelegramBotViewProps {
   settings: AutomationSettings | null;
   queue: AutomationQueueItem[];
   onSaveTelegram: (botToken: string, chatId: string, delaySeconds: number) => Promise<void>;
   onTestPost: () => Promise<void>;
+  onToggleAutoTelegram: () => Promise<void>;
+  onPostNow: (queueId: string) => Promise<void>;
 }
 
 export function TelegramBotView({
@@ -14,6 +17,8 @@ export function TelegramBotView({
   queue,
   onSaveTelegram,
   onTestPost,
+  onToggleAutoTelegram,
+  onPostNow,
 }: TelegramBotViewProps) {
   const [botToken, setBotToken] = useState(settings?.telegram_bot_token ?? '');
   const [chatId, setChatId] = useState(settings?.telegram_chat_id ?? '@dekhbinaki');
@@ -23,6 +28,9 @@ export function TelegramBotView({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  const waitingApproval = queue.filter(
+    (q) => q.upload_status === 'uploaded' && q.link_status === 'ready' && q.telegram_status !== 'posted'
+  );
   const postedHistory = queue.filter((q) => q.telegram_status === 'posted');
 
   const handleSave = async (e: FormEvent) => {
@@ -51,11 +59,18 @@ export function TelegramBotView({
         className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-white">Telegram Bot Configuration</h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Uses &lt;tg-spoiler&gt; quote box + large bottom thumbnail preview.
-            </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-white">Telegram Bot Configuration</h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Uses &lt;tg-spoiler&gt; quote box + large bottom thumbnail preview.
+              </p>
+            </div>
+            <StageToggle
+              label="Telegram Bot"
+              isAuto={settings?.auto_telegram ?? true}
+              onToggle={onToggleAutoTelegram}
+            />
           </div>
           <button
             type="button"
@@ -120,6 +135,42 @@ export function TelegramBotView({
           {saving ? 'Saving...' : 'Save Telegram Config'}
         </button>
       </form>
+
+      {waitingApproval.length > 0 && (
+        <div className="overflow-hidden rounded-2xl border border-amber-500/30 bg-[#0f1623]">
+          <div className="border-b border-slate-800/80 px-5 py-4">
+            <h3 className="text-sm font-bold text-amber-300">
+              Waiting Approval / Ready to Post ({waitingApproval.length})
+            </h3>
+          </div>
+          <div className="divide-y divide-slate-800/60">
+            {waitingApproval.map((item) => (
+              <div key={item.id} className="flex items-center justify-between gap-3 px-5 py-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <img
+                    src={item.thumbnail_url}
+                    alt={item.title}
+                    className="h-10 w-16 shrink-0 rounded-lg border border-slate-800 object-cover"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-white">{item.title}</div>
+                    <div className="truncate font-mono text-[11px] text-emerald-400">
+                      {item.destination_url}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPostNow(item.id)}
+                  className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  Approve &amp; Post
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
         <div className="border-b border-slate-800/80 px-5 py-4">
