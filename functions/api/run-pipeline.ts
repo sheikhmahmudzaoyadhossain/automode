@@ -19,10 +19,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const body = (await context.request.json().catch(() => ({}))) as {
       stage?: 'all' | 'scrape' | 'upload' | 'link' | 'telegram';
-      batchLimit?: number;
     };
     const stage = body.stage || 'all';
-    const batchLimit = Math.min(Math.max(body.batchLimit ?? 10, 1), 25);
+
+    const UPLOAD_BATCH = 5;
+    const TELEGRAM_BATCH = 3;
 
     const settings = await getSettings(context.env);
     await addLog(context.env, 'SCHEDULER', 'info', `Pipeline run started (stage=${stage}).`);
@@ -34,12 +35,23 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       uploaded: 0,
       linksApproved: 0,
       posted: 0,
+      remaining_upload_pending: 0,
+      remaining_telegram_pending: 0,
+      has_more_uploads: false,
+      has_more_telegram: false,
     };
 
     const runScrape = stage === 'scrape' || (stage === 'all' && settings.auto_scrape);
-    const runUpload = stage === 'upload' || (stage === 'all' && settings.auto_upload);
-    const runLink = stage === 'link' || (stage === 'all' && settings.auto_link);
-    const runTelegram = stage === 'telegram' || (stage === 'all' && settings.auto_telegram);
+    const runUpload =
+      stage === 'upload' ||
+      ((stage === 'all' || stage === 'scrape') && settings.auto_upload);
+    const runLink =
+      stage === 'link' ||
+      ((stage === 'all' || stage === 'scrape' || stage === 'upload') && settings.auto_link);
+    const runTelegram =
+      stage === 'telegram' ||
+      ((stage === 'all' || stage === 'scrape' || stage === 'upload' || stage === 'link') &&
+        settings.auto_telegram);
 
     if (runScrape) {
       const sources = await sbFetch<AutomationSource[]>(
@@ -57,7 +69,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (runUpload) {
       const pendingUploads = await sbFetch<AutomationQueueItem[]>(
         context.env,
-        `automation_queue?upload_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
+        `automation_queue?upload_status=eq.pending&order=created_at.asc&limit=${UPLOAD_BATCH}`
       );
       for (const item of pendingUploads) {
         await uploadQueueItem(context.env, item, settings);
@@ -68,7 +80,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (runLink) {
       const pendingLinks = await sbFetch<AutomationQueueItem[]>(
         context.env,
-        `automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
+        'automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc&limit=50'
       );
       for (const item of pendingLinks) {
         await sbFetch(context.env, `automation_queue?id=eq.${item.id}`, {
@@ -82,7 +94,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (runTelegram) {
       const pendingTelegram = await sbFetch<AutomationQueueItem[]>(
         context.env,
-        `automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&order=created_at.asc&limit=${batchLimit}`
+        `automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&order=created_at.asc&limit=${TELEGRAM_BATCH}`
       );
       for (let i = 0; i < pendingTelegram.length; i++) {
         await postQueueItemToTelegram(context.env, pendingTelegram[i], settings);
@@ -93,6 +105,22 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }
       }
     }
+
+    const [remUploads, remTg] = await Promise.all([
+      sbFetch<{ id: string }[]>(
+        context.env,
+        'automation_queue?upload_status=eq.pending&select=id'
+      ),
+      sbFetch<{ id: string }[]>(
+        context.env,
+        'automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&select=id'
+      ),
+    ]);
+
+    summary.remaining_upload_pending = remUploads.length;
+    summary.remaining_telegram_pending = remTg.length;
+    summary.has_more_uploads = remUploads.length > 0;
+    summary.has_more_telegram = remTg.length > 0;
 
     return jsonResponse({ ok: true, summary });
   } catch (err) {

@@ -110,30 +110,68 @@ export function App() {
       .update({ [field]: next, updated_at: new Date().toISOString() })
       .eq('id', 1);
     if (error) {
-      showToast(error.message);
+      showToast(error.message, 'error');
       return;
     }
-    setSettings({ ...settings, [field]: next });
-    showToast(`${field.replace('auto_', '').toUpperCase()} set to ${next ? 'AUTO' : 'MANUAL'}`);
+    const nextSettings: AutomationSettings = { ...settings, [field]: next };
+    setSettings(nextSettings);
+    showToast(
+      `${field.replace('auto_', '').toUpperCase()} set to ${next ? 'AUTO' : 'MANUAL'}`,
+      'info'
+    );
+
+    if (next) {
+      if (field === 'auto_upload' && queue.some((q) => q.upload_status === 'pending')) {
+        void handleRunStage('upload', nextSettings);
+      } else if (
+        field === 'auto_link' &&
+        queue.some((q) => q.upload_status === 'uploaded' && q.link_status === 'pending')
+      ) {
+        void handleRunStage('link', nextSettings);
+      } else if (
+        field === 'auto_telegram' &&
+        queue.some(
+          (q) =>
+            q.upload_status === 'uploaded' &&
+            q.link_status === 'ready' &&
+            q.telegram_status === 'pending'
+        )
+      ) {
+        void handleRunStage('telegram', nextSettings);
+      }
+    }
   };
 
-  const handleRunStage = async (stage: 'all' | 'scrape' | 'upload' | 'link' | 'telegram') => {
+  const handleRunStage = async (
+    stage: 'all' | 'scrape' | 'upload' | 'link' | 'telegram',
+    overrideSettings?: AutomationSettings
+  ) => {
+    const activeSettings = overrideSettings ?? settings;
     setRunning(true);
     try {
-      const res = await callApi<{
-        ok: boolean;
-        summary?: {
-          scraped: number;
-          inserted: number;
-          skipped: number;
-          uploaded: number;
-          linksApproved: number;
-          posted: number;
-        };
-      }>('/api/run-pipeline', { stage });
+      type PipelineSummary = {
+        scraped: number;
+        inserted: number;
+        skipped: number;
+        uploaded: number;
+        linksApproved: number;
+        posted: number;
+        remaining_upload_pending?: number;
+        remaining_telegram_pending?: number;
+        has_more_uploads?: boolean;
+        has_more_telegram?: boolean;
+      };
+
+      const res = await callApi<{ ok: boolean; summary?: PipelineSummary }>(
+        '/api/run-pipeline',
+        { stage }
+      );
       await refreshAll();
 
       const inserted = res.summary?.inserted ?? 0;
+      let totalUploaded = res.summary?.uploaded ?? 0;
+      let totalPosted = res.summary?.posted ?? 0;
+
       if (stage === 'scrape' || stage === 'all') {
         if (inserted === 0) {
           showToast('Scan complete — 0 new content found (all up to date)', 'info');
@@ -143,8 +181,53 @@ export function App() {
             'success'
           );
         }
-      } else {
-        showToast(`Pipeline (${stage}) completed.`, 'success');
+      }
+
+      let hasMoreUploads = Boolean(res.summary?.has_more_uploads);
+      let hasMoreTelegram = Boolean(res.summary?.has_more_telegram);
+
+      const shouldContinueUploads =
+        activeSettings?.auto_upload || stage === 'upload';
+      const shouldContinueTelegram =
+        activeSettings?.auto_telegram || stage === 'telegram';
+
+      let guard = 0;
+      while (hasMoreUploads && shouldContinueUploads && guard < 40) {
+        guard++;
+        const nextRes = await callApi<{ ok: boolean; summary?: PipelineSummary }>(
+          '/api/run-pipeline',
+          { stage: 'upload' }
+        );
+        await refreshAll();
+        totalUploaded += nextRes.summary?.uploaded ?? 0;
+        hasMoreUploads = Boolean(nextRes.summary?.has_more_uploads);
+        if (nextRes.summary?.has_more_telegram) {
+          hasMoreTelegram = true;
+        }
+      }
+
+      guard = 0;
+      while (hasMoreTelegram && shouldContinueTelegram && guard < 80) {
+        guard++;
+        const nextRes = await callApi<{ ok: boolean; summary?: PipelineSummary }>(
+          '/api/run-pipeline',
+          { stage: 'telegram' }
+        );
+        await refreshAll();
+        totalPosted += nextRes.summary?.posted ?? 0;
+        hasMoreTelegram = Boolean(nextRes.summary?.has_more_telegram);
+      }
+
+      if (stage !== 'scrape' && stage !== 'all') {
+        showToast(
+          `Pipeline (${stage}) finished — ${totalUploaded} uploaded, ${totalPosted} posted.`,
+          'success'
+        );
+      } else if (totalUploaded > 0 || totalPosted > 0) {
+        showToast(
+          `Auto-pipeline complete — ${totalUploaded} uploaded, ${totalPosted} posted to Telegram.`,
+          'success'
+        );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');

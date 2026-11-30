@@ -406,7 +406,7 @@ async function main() {
   }
 
   if (settings.auto_upload) {
-    const pendingUploads = await sbFetch('automation_queue?upload_status=eq.pending&order=created_at.asc&limit=15');
+    const pendingUploads = await sbFetch('automation_queue?upload_status=eq.pending&order=created_at.asc');
     for (const item of pendingUploads) {
       await uploadItem(item, settings);
     }
@@ -414,7 +414,7 @@ async function main() {
 
   if (settings.auto_link) {
     const pendingLinks = await sbFetch(
-      'automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc&limit=15'
+      'automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc'
     );
     for (const item of pendingLinks) {
       await sbFetch(`automation_queue?id=eq.${item.id}`, {
@@ -426,7 +426,7 @@ async function main() {
 
   if (settings.auto_telegram) {
     const pendingTg = await sbFetch(
-      'automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&order=created_at.asc&limit=15'
+      'automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&order=created_at.asc'
     );
     const delayMs = Math.max(Number(settings.telegram_delay_seconds) || 3.5, 1) * 1000;
     for (let i = 0; i < pendingTg.length; i++) {
