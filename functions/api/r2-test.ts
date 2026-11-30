@@ -4,7 +4,12 @@ import { getSettings, jsonResponse, requireAuth, type Env } from './_shared';
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
     const ok = await requireAuth(context.request, context.env);
-    if (!ok) return jsonResponse({ error: 'Unauthorized' }, 401);
+    if (!ok) {
+      return jsonResponse(
+        { ok: false, error: 'Session unauthorized. Please refresh or sign in again.' },
+        401
+      );
+    }
 
     const body = (await context.request.json().catch(() => ({}))) as Partial<R2Config>;
     const settings = await getSettings(context.env);

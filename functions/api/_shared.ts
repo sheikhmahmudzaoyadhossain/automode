@@ -86,12 +86,13 @@ export async function requireAuth(request: Request, env: Env): Promise<boolean> 
   const auth = request.headers.get('Authorization') || '';
   const token = auth.replace(/^Bearer\s+/i, '').trim();
   if (!token) return false;
-  const { supabaseUrl, anonKey } = getConfig(env);
-  if (!supabaseUrl || !anonKey) return false;
+  const { supabaseUrl, anonKey, serviceKey } = getConfig(env);
+  const apiKey = anonKey || serviceKey;
+  if (!supabaseUrl || !apiKey) return false;
 
   const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
     headers: {
-      apikey: anonKey,
+      apikey: apiKey,
       Authorization: `Bearer ${token}`,
     },
   });
