@@ -1,0 +1,440 @@
+import { useState, type FormEvent } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ExternalLink,
+  Globe,
+  Link2,
+  Plus,
+  Send,
+  Trash2,
+  UploadCloud,
+  X,
+} from 'lucide-react';
+import type {
+  AutomationQueueItem,
+  AutomationSettings,
+  AutomationSource,
+} from '../types/automation';
+
+interface DashboardViewProps {
+  mode: 'scraper' | 'uploader';
+  sources: AutomationSource[];
+  queue: AutomationQueueItem[];
+  settings: AutomationSettings | null;
+  busyItemId: string | null;
+  onAddSource: (name: string, url: string, sourceType: 'blogger' | 'generic') => Promise<void>;
+  onDeleteSource: (id: string) => Promise<void>;
+  onToggleSourceScan: (source: AutomationSource) => Promise<void>;
+  onManualUpload: (queueId: string) => Promise<void>;
+  onManualTelegram: (queueId: string) => Promise<void>;
+  onDeleteQueueItem: (queueId: string) => Promise<void>;
+  onRunStage: (stage: 'scrape' | 'upload' | 'telegram') => Promise<void>;
+}
+
+function getOverallStatus(item: AutomationQueueItem): {
+  label: string;
+  classes: string;
+} {
+  if (item.upload_status === 'failed' || item.telegram_status === 'failed') {
+    return {
+      label: 'FAILED',
+      classes: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
+    };
+  }
+  if (item.upload_status === 'uploaded' && item.telegram_status === 'posted') {
+    return {
+      label: 'PUBLISHED',
+      classes: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  if (item.upload_status === 'uploaded') {
+    return {
+      label: 'PROCESSING',
+      classes: 'border-sky-500/30 bg-sky-500/15 text-sky-300',
+    };
+  }
+  return {
+    label: 'QUEUED',
+    classes: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+  };
+}
+
+export function DashboardView({
+  mode,
+  sources,
+  queue,
+  settings,
+  busyItemId,
+  onAddSource,
+  onDeleteSource,
+  onToggleSourceScan,
+  onManualUpload,
+  onManualTelegram,
+  onDeleteQueueItem,
+  onRunStage,
+}: DashboardViewProps) {
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newUrl, setNewUrl] = useState('');
+  const [newType, setNewType] = useState<'blogger' | 'generic'>('blogger');
+  const [adding, setAdding] = useState(false);
+
+  const uploadedCount = queue.filter((q) => q.upload_status === 'uploaded').length;
+  const postedCount = queue.filter((q) => q.telegram_status === 'posted').length;
+  const pendingUploadCount = queue.filter((q) => q.upload_status === 'pending').length;
+
+  const handleSubmitSource = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim() || !newUrl.trim()) return;
+    setAdding(true);
+    try {
+      await onAddSource(newName.trim(), newUrl.trim(), newType);
+      setNewName('');
+      setNewUrl('');
+      setShowAddModal(false);
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Saved Websites & Ingestion Bar */}
+      <section className="rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h2 className="text-sm font-bold text-white">Saved Websites &amp; Ingestion</h2>
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+              <CheckCircle2 className="h-3 w-3" />
+              {settings?.skip_duplicates !== false ? 'Skip Duplicates' : 'Duplicates Allowed'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {mode === 'uploader' && pendingUploadCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onRunStage('upload')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-300 transition hover:bg-violet-500/25"
+              >
+                <UploadCloud className="h-3.5 w-3.5" />
+                Upload Pending ({pendingUploadCount})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-slate-700 transition hover:bg-slate-700"
+            >
+              <Plus className="h-3.5 w-3.5 text-emerald-400" />
+              Add Website
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5">
+          {sources.length === 0 ? (
+            <div className="text-xs text-slate-500">
+              No source websites saved yet. Click &ldquo;+ Add Website&rdquo; to add one.
+            </div>
+          ) : (
+            sources.map((src) => (
+              <div
+                key={src.id}
+                className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-xs"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    src.status === 'error'
+                      ? 'bg-rose-400'
+                      : src.auto_scan
+                      ? 'bg-emerald-400'
+                      : 'bg-slate-500'
+                  }`}
+                />
+                <Globe className="h-3.5 w-3.5 text-slate-400" />
+                <span className="font-semibold text-slate-200">{src.name}</span>
+                <span className="hidden max-w-[200px] truncate text-slate-500 sm:inline">
+                  {src.url}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onToggleSourceScan(src)}
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                    src.auto_scan
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {src.auto_scan ? 'AUTO' : 'PAUSED'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteSource(src.id)}
+                  title="Remove website"
+                  className="text-slate-500 transition hover:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      {/* 4 Connected Pipeline Status Cards */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="relative rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">1. Scrape</span>
+            <Globe className="h-4 w-4 text-sky-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-white">{queue.length}</div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {sources.filter((s) => s.auto_scan).length} active sources
+          </div>
+          <ArrowRight className="pointer-events-none absolute top-1/2 -right-2.5 hidden h-4 w-4 -translate-y-1/2 text-slate-600 lg:block" />
+        </div>
+
+        <div className="relative rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">2. Upload</span>
+            <UploadCloud className="h-4 w-4 text-violet-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-white">{uploadedCount}</div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {pendingUploadCount} queued for upload
+          </div>
+          <ArrowRight className="pointer-events-none absolute top-1/2 -right-2.5 hidden h-4 w-4 -translate-y-1/2 text-slate-600 lg:block" />
+        </div>
+
+        <div className="relative rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">3. Preview Link</span>
+            <Link2 className="h-4 w-4 text-amber-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-white">{uploadedCount}</div>
+          <div className="mt-1 text-[11px] text-slate-500">Live /v/:id OG cards</div>
+          <ArrowRight className="pointer-events-none absolute top-1/2 -right-2.5 hidden h-4 w-4 -translate-y-1/2 text-slate-600 lg:block" />
+        </div>
+
+        <div className="rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-400">4. Telegram Post</span>
+            <Send className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-white">{postedCount}</div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            Target: {settings?.telegram_chat_id || '@dekhbinaki'}
+          </div>
+        </div>
+      </section>
+
+      {/* Video Queue Table (STATIC THUMBNAILS ONLY — NO PLAY OVERLAYS) */}
+      <section className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+          <h2 className="text-sm font-bold text-white">Video Queue ({queue.length})</h2>
+          <span className="text-[11px] text-slate-500">Static thumbnails only</span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-800/80 bg-[#0b1120] text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+              <tr>
+                <th className="px-4 py-3">Thumbnail</th>
+                <th className="px-4 py-3">Source URL</th>
+                <th className="px-4 py-3">Destination URL</th>
+                <th className="px-4 py-3">Telegram Status</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {queue.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    Queue is empty. Click &ldquo;Run Now&rdquo; to scrape your saved websites.
+                  </td>
+                </tr>
+              ) : (
+                queue.map((item) => {
+                  const badge = getOverallStatus(item);
+                  const busy = busyItemId === item.id;
+                  return (
+                    <tr key={item.id} className="transition hover:bg-slate-800/25">
+                      <td className="px-4 py-3">
+                        <img
+                          src={item.thumbnail_url}
+                          alt={item.title}
+                          loading="lazy"
+                          className="h-12 w-20 rounded-lg border border-slate-800 object-cover"
+                        />
+                      </td>
+                      <td className="max-w-[220px] px-4 py-3">
+                        <div className="truncate font-medium text-slate-200">{item.title}</div>
+                        <a
+                          href={item.source_post_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-[11px] text-slate-500 hover:text-slate-300"
+                        >
+                          <span className="truncate">{item.source_post_url}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </a>
+                      </td>
+                      <td className="max-w-[210px] px-4 py-3">
+                        {item.destination_url ? (
+                          <a
+                            href={item.destination_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[11px] text-emerald-400 hover:underline"
+                          >
+                            <span className="truncate">{item.destination_url}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-600">Not uploaded</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            item.telegram_status === 'posted'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : item.telegram_status === 'failed'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {item.telegram_status}
+                          {item.telegram_message_id ? ` #${item.telegram_message_id}` : ''}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge.classes}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {item.upload_status !== 'uploaded' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => onManualUpload(item.id)}
+                              className="rounded-lg border border-violet-500/30 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-300 hover:bg-violet-500/25 disabled:opacity-50"
+                            >
+                              Upload
+                            </button>
+                          )}
+                          {item.upload_status === 'uploaded' &&
+                            item.telegram_status !== 'posted' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => onManualTelegram(item.id)}
+                                className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                              >
+                                Post TG
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onDeleteQueueItem(item.id)}
+                            title="Delete queue row"
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Add Website Modal */}
+      {showAddModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1623] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">Add Source Website</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitSource} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Website Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Unic Society"
+                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Website URL
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={newUrl}
+                  onChange={(e) => setNewUrl(e.target.value)}
+                  placeholder="https://unicsociety1.blogspot.com/"
+                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Scraper Type
+                </label>
+                <select
+                  value={newType}
+                  onChange={(e) => setNewType(e.target.value as 'blogger' | 'generic')}
+                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                >
+                  <option value="blogger">Blogger JSON Feed (Recommended)</option>
+                  <option value="generic">Generic HTML Page</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={adding}
+                  className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {adding ? 'Saving...' : 'Save Website'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,60 @@
+export type NavTab =
+  | 'scraper'
+  | 'uploader'
+  | 'links'
+  | 'telegram'
+  | 'facebook'
+  | 'settings';
+
+export interface AutomationSource {
+  id: string;
+  name: string;
+  url: string;
+  source_type: 'blogger' | 'generic';
+  auto_scan: boolean;
+  scan_interval_minutes: number;
+  last_checked_at: string | null;
+  new_videos_found: number;
+  status: 'active' | 'paused' | 'scanning' | 'error';
+  created_at: string;
+}
+
+export interface AutomationQueueItem {
+  id: string;
+  source_id: string | null;
+  source_post_url: string;
+  title: string;
+  thumbnail_url: string;
+  video_parts: string[];
+  destination_video_id: string | null;
+  destination_url: string | null;
+  upload_status: 'pending' | 'uploaded' | 'failed';
+  telegram_status: 'pending' | 'posted' | 'failed';
+  telegram_message_id: string | null;
+  facebook_status: 'pending' | 'disabled';
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationSettings {
+  id: number;
+  master_auto_mode: boolean;
+  auto_upload: boolean;
+  auto_telegram: boolean;
+  auto_facebook: boolean;
+  skip_duplicates: boolean;
+  scan_interval_minutes: number;
+  telegram_bot_token: string;
+  telegram_chat_id: string;
+  telegram_delay_seconds: number;
+  updated_at: string;
+}
+
+export interface AutomationLog {
+  id: string;
+  stage: 'SCRAPER' | 'UPLOADER' | 'LINK' | 'TELEGRAM' | 'SCHEDULER';
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+  created_at: string;
+}

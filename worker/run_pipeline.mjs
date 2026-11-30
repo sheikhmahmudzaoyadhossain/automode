@@ -1,0 +1,377 @@
+/**
+ * AutoMode 30-Minute Background Worker (Node 20+ ESM, zero external deps)
+ * Runs via GitHub Actions cron ('* /30 * * * *') or manually (`node worker/run_pipeline.mjs`).
+ */
+
+const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const SITE_BASE_URL = (process.env.SITE_BASE_URL || 'https://dekhbi-naki.pages.dev').replace(/\/+$/, '');
+const FORCE = process.argv.includes('--force');
+
+if (!SUPABASE_URL || !SERVICE_KEY) {
+  console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables.');
+  process.exit(1);
+}
+
+async function sbFetch(path, init = {}) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: SERVICE_KEY,
+      Authorization: `Bearer ${SERVICE_KEY}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation',
+      ...(init.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Supabase ${res.status}: ${await res.text()}`);
+  }
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
+}
+
+async function addLog(stage, level, message) {
+  console.log(`[${stage}] [${level.toUpperCase()}] ${message}`);
+  try {
+    await sbFetch('automation_logs', {
+      method: 'POST',
+      body: JSON.stringify({ stage, level, message }),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function slugify(text) {
+  return String(text)
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-');
+}
+
+function isDirectVideo(url) {
+  const clean = url.toLowerCase().split('?')[0].split('#')[0];
+  return /\.(mp4|m3u8|webm|mov|mkv|avi)$/i.test(clean);
+}
+
+const VIDEO_HOSTS = [
+  'blogger.com/video',
+  'youtube.com',
+  'youtu.be',
+  'dailymotion.com',
+  'vimeo.com',
+  'drive.google.com',
+  'streamtape.com',
+  'doodstream.com',
+  'mixdrop.',
+  'fembed.com',
+  'uqload.',
+  'streamwish.',
+  'voe.sx',
+];
+
+function isVideoSrc(src) {
+  const lower = src.toLowerCase();
+  return isDirectVideo(lower) || VIDEO_HOSTS.some((h) => lower.includes(h));
+}
+
+function extractVideosFromHtml(html) {
+  const found = new Set();
+  const add = (raw) => {
+    const clean = raw.replace(/&amp;/g, '&').trim();
+    if (clean && isVideoSrc(clean)) found.add(clean);
+  };
+  for (const m of html.matchAll(/<iframe[^>]+(?:src|data-src)=["']([^"']{8,})["']/gi)) add(m[1]);
+  for (const m of html.matchAll(/<(?:video|source)[^>]+(?:src|data-src)=["']([^"']{8,})["']/gi)) add(m[1]);
+  for (const m of html.matchAll(/(https?:\/\/www\.blogger\.com\/video\.g\?token=[^\s"'<>\\]+)/gi)) add(m[1]);
+  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>\\]*)?)/gi)) add(m[1]);
+  return Array.from(found);
+}
+
+function extractThumbFromHtml(html) {
+  const og = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+  if (og?.[1]) return og[1].trim();
+  for (const m of html.matchAll(/<img[^>]+(?:src|data-src)=["']([^"']{10,})["']/gi)) {
+    const src = m[1].trim();
+    if (!/1x1|pixel|tracker|spacer|avatar/i.test(src)) return src;
+  }
+  return '';
+}
+
+async function scrapeSource(source, skipDuplicates) {
+  await sbFetch(`automation_sources?id=eq.${source.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'scanning' }),
+  });
+
+  try {
+    const existingRows = await sbFetch('automation_queue?select=source_post_url');
+    const existingUrls = new Set(existingRows.map((r) => r.source_post_url));
+    const candidates = [];
+    const baseUrl = source.url.replace(/\/+$/, '');
+    const isBlogger = source.source_type === 'blogger' || baseUrl.includes('blogspot.com');
+
+    if (isBlogger) {
+      const feedUrl = `${baseUrl}/feeds/posts/default?alt=json&max-results=50`;
+      const res = await fetch(feedUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeWorker/1.0)' },
+      });
+      if (!res.ok) throw new Error(`Blogger feed HTTP ${res.status}`);
+      const json = await res.json();
+      for (const entry of json.feed?.entry || []) {
+        const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
+        const html = entry.content?.$t || entry.summary?.$t || '';
+        const parts = extractVideosFromHtml(html);
+        const thumb = extractThumbFromHtml(html) || entry.media$thumbnail?.url || '';
+        const title = (entry.title?.$t || 'Untitled Video').trim();
+        if (postUrl && thumb && parts.length > 0) {
+          candidates.push({ source_post_url: postUrl, title, thumbnail_url: thumb, video_parts: parts });
+        }
+      }
+    } else {
+      const res = await fetch(source.url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeWorker/1.0)' },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const html = await res.text();
+      const parts = extractVideosFromHtml(html);
+      const thumb = extractThumbFromHtml(html);
+      const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const title = (titleMatch?.[1] || source.name).trim();
+      if (thumb && parts.length > 0) {
+        candidates.push({ source_post_url: source.url, title, thumbnail_url: thumb, video_parts: parts });
+      }
+    }
+
+    let skipped = 0;
+    const toInsert = [];
+    for (const item of candidates) {
+      if (skipDuplicates && existingUrls.has(item.source_post_url)) {
+        skipped++;
+        continue;
+      }
+      toInsert.push({
+        source_id: source.id,
+        source_post_url: item.source_post_url,
+        title: item.title,
+        thumbnail_url: item.thumbnail_url,
+        video_parts: item.video_parts,
+        upload_status: 'pending',
+        telegram_status: 'pending',
+        facebook_status: 'pending',
+      });
+    }
+
+    if (toInsert.length > 0) {
+      await sbFetch('automation_queue', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+        body: JSON.stringify(toInsert),
+      });
+    }
+
+    await sbFetch(`automation_sources?id=eq.${source.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        status: 'active',
+        last_checked_at: new Date().toISOString(),
+        new_videos_found: toInsert.length,
+      }),
+    });
+
+    await addLog(
+      'SCRAPER',
+      'success',
+      `[${source.name}] Scraped ${candidates.length} posts — ${toInsert.length} new queued, ${skipped} duplicates skipped.`
+    );
+  } catch (err) {
+    await sbFetch(`automation_sources?id=eq.${source.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'error', last_checked_at: new Date().toISOString() }),
+    });
+    await addLog('SCRAPER', 'error', `[${source.name}] Scrape failed: ${err.message}`);
+  }
+}
+
+async function uploadItem(item) {
+  try {
+    const slug = `${slugify(item.title) || 'video'}-${Math.random().toString(36).substring(2, 7)}`;
+    const [created] = await sbFetch('videos', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: item.title || 'Official Collection',
+        slug,
+        thumbnail_url: item.thumbnail_url,
+        category: 'New Collasion',
+        description: null,
+        main_video_url: null,
+        video_type: 'embed',
+        custom_ad_link: null,
+        duration: '00:00',
+        is_featured: false,
+        is_fresh: true,
+        is_published: true,
+      }),
+    });
+
+    const parts = Array.isArray(item.video_parts) ? item.video_parts : [];
+    if (parts.length > 0) {
+      await sbFetch('sub_videos', {
+        method: 'POST',
+        body: JSON.stringify(
+          parts.map((url, idx) => ({
+            video_id: created.id,
+            title: `Part ${idx + 1}`,
+            video_url: url,
+            video_type: isDirectVideo(url) ? 'direct' : 'embed',
+            thumbnail_url: null,
+            sort_order: idx,
+          }))
+        ),
+      });
+    }
+
+    const destinationUrl = `${SITE_BASE_URL}/v/${created.id}`;
+    await sbFetch(`automation_queue?id=eq.${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        destination_video_id: created.id,
+        destination_url: destinationUrl,
+        upload_status: 'uploaded',
+        error_message: null,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    await addLog('UPLOADER', 'success', `Uploaded "${item.title}" (${parts.length} parts) -> ${destinationUrl}`);
+  } catch (err) {
+    await sbFetch(`automation_queue?id=eq.${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        upload_status: 'failed',
+        error_message: err.message,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    await addLog('UPLOADER', 'error', `Upload failed for "${item.title}": ${err.message}`);
+  }
+}
+
+async function postToTelegram(item, settings) {
+  const botToken = (settings.telegram_bot_token || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (settings.telegram_chat_id || process.env.TELEGRAM_CHAT_ID || '@dekhbinaki').trim();
+  if (!botToken) {
+    await addLog('TELEGRAM', 'warn', 'Skipped Telegram post: Bot Token not configured.');
+    return;
+  }
+
+  const thumbUrl = item.thumbnail_url.startsWith('http://')
+    ? `https://${item.thumbnail_url.slice('http://'.length)}`
+    : item.thumbnail_url;
+
+  const payload = {
+    chat_id: chatId,
+    parse_mode: 'HTML',
+    text: `<blockquote><tg-spoiler>${escapeHtml(item.destination_url)}</tg-spoiler></blockquote>`,
+    link_preview_options: {
+      is_disabled: false,
+      url: thumbUrl,
+      prefer_large_media: true,
+      show_above_text: false,
+    },
+  };
+
+  while (true) {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      const msgId = String(data.result?.message_id ?? '');
+      await sbFetch(`automation_queue?id=eq.${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          telegram_status: 'posted',
+          telegram_message_id: msgId,
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      await addLog('TELEGRAM', 'success', `Posted to ${chatId} (msg_id=${msgId}): ${item.destination_url}`);
+      return;
+    }
+    if (res.status === 429 && data.parameters?.retry_after) {
+      const waitSec = data.parameters.retry_after + 1;
+      await addLog('TELEGRAM', 'warn', `Rate limited (429), sleeping ${waitSec}s...`);
+      await new Promise((r) => setTimeout(r, waitSec * 1000));
+      continue;
+    }
+    await sbFetch(`automation_queue?id=eq.${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        telegram_status: 'failed',
+        error_message: data.description || `HTTP ${res.status}`,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    await addLog('TELEGRAM', 'error', `Telegram failed: ${data.description || res.status}`);
+    return;
+  }
+}
+
+async function main() {
+  const [settings] = await sbFetch('automation_settings?id=eq.1&limit=1');
+  if (!settings) {
+    throw new Error('automation_settings row (id=1) missing.');
+  }
+
+  if (!settings.master_auto_mode && !FORCE) {
+    await addLog('SCHEDULER', 'info', '30-min auto-scan skipped (Master Auto Mode is OFF).');
+    return;
+  }
+
+  await addLog('SCHEDULER', 'info', 'Running 30-min auto-scan pipeline...');
+
+  const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
+  for (const src of sources) {
+    await scrapeSource(src, settings.skip_duplicates);
+  }
+
+  if (settings.auto_upload) {
+    const pendingUploads = await sbFetch('automation_queue?upload_status=eq.pending&order=created_at.asc&limit=15');
+    for (const item of pendingUploads) {
+      await uploadItem(item);
+    }
+  }
+
+  if (settings.auto_telegram) {
+    const pendingTg = await sbFetch(
+      'automation_queue?upload_status=eq.uploaded&telegram_status=eq.pending&order=created_at.asc&limit=15'
+    );
+    const delayMs = Math.max(Number(settings.telegram_delay_seconds) || 3.5, 1) * 1000;
+    for (let i = 0; i < pendingTg.length; i++) {
+      await postToTelegram(pendingTg[i], settings);
+      if (i < pendingTg.length - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+
+  await addLog('SCHEDULER', 'success', '30-min auto-scan pipeline complete.');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
