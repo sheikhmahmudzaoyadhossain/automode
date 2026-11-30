@@ -253,7 +253,8 @@ function extractThumbFromHtml(html: string): string {
 export async function scrapeSource(
   env: Env,
   source: AutomationSource,
-  skipDuplicates = true
+  skipDuplicates = true,
+  triggerType: 'Manual' | 'Auto (30-min)' = 'Manual'
 ): Promise<{ scraped: number; inserted: number; skipped: number }> {
   await sbFetch(env, `automation_sources?id=eq.${source.id}`, {
     method: 'PATCH',
@@ -263,6 +264,13 @@ export async function scrapeSource(
   let scraped = 0;
   let inserted = 0;
   let skipped = 0;
+  let originLabel = source.url;
+
+  try {
+    originLabel = new URL(source.url).origin;
+  } catch {
+    originLabel = source.url.replace(/\/+$/, '');
+  }
 
   try {
     const [queueRows, historyRows] = await Promise.all([
@@ -281,16 +289,21 @@ export async function scrapeSource(
       video_parts: string[];
     }> = [];
 
-    const baseUrl = source.url.replace(/\/+$/, '');
-    const isBlogger = source.source_type === 'blogger' || baseUrl.includes('blogspot.com');
+    const isBlogger = source.source_type === 'blogger' || originLabel.includes('blogspot.com');
 
     if (isBlogger) {
-      const feedUrl = `${baseUrl}/feeds/posts/default?alt=json&max-results=50`;
+      const feedUrl = `${originLabel}/feeds/posts/default?alt=json&max-results=50`;
       const res = await fetch(feedUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeBot/1.0)' },
       });
-      if (!res.ok) throw new Error(`Blogger feed HTTP ${res.status}`);
-      const json = (await res.json()) as {
+      if (!res.ok) throw new Error(`Blogger feed returned HTTP ${res.status} for ${originLabel}`);
+      const rawText = await res.text();
+      if (rawText.trimStart().startsWith('<')) {
+        throw new Error(
+          `Blogger feed returned HTML instead of JSON for ${originLabel}. Verify the site is a public Blogger site with feeds enabled.`
+        );
+      }
+      let json: {
         feed?: {
           entry?: Array<{
             title?: { $t?: string };
@@ -301,6 +314,11 @@ export async function scrapeSource(
           }>;
         };
       };
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Invalid JSON returned by Blogger feed at ${originLabel}.`);
+      }
 
       const entries = json.feed?.entry || [];
       for (const entry of entries) {
@@ -385,8 +403,8 @@ export async function scrapeSource(
     await addLog(
       env,
       'SCRAPER',
-      'success',
-      `[${source.name}] Scraped ${scraped} posts — ${inserted} new queued, ${skipped} duplicates skipped.`
+      inserted > 0 ? 'success' : 'info',
+      `[${triggerType}] [${source.name} | ${originLabel}] Scraped ${scraped} posts — ${inserted} new content, ${skipped} duplicates skipped.`
     );
 
     return { scraped, inserted, skipped };

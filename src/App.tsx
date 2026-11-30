@@ -16,6 +16,7 @@ import { DashboardView } from './components/DashboardView';
 import { DirectLinksView } from './components/DirectLinksView';
 import { TelegramBotView } from './components/TelegramBotView';
 import { FacebookView } from './components/FacebookView';
+import { LogHistoryView } from './components/LogHistoryView';
 import { SettingsView } from './components/SettingsView';
 
 export function App() {
@@ -30,7 +31,10 @@ export function App() {
 
   const [running, setRunning] = useState(false);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    variant: 'success' | 'info' | 'error';
+  } | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -50,9 +54,12 @@ export function App() {
     document.title = `${name} — Video Automation Control Panel`;
   }, [settings?.site_name]);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4000);
+  const showToast = (
+    message: string,
+    variant: 'success' | 'info' | 'error' = 'success'
+  ) => {
+    setToast({ message, variant });
+    setTimeout(() => setToast(null), 4500);
   };
 
   const refreshAll = useCallback(async () => {
@@ -113,11 +120,34 @@ export function App() {
   const handleRunStage = async (stage: 'all' | 'scrape' | 'upload' | 'link' | 'telegram') => {
     setRunning(true);
     try {
-      await callApi('/api/run-pipeline', { stage });
+      const res = await callApi<{
+        ok: boolean;
+        summary?: {
+          scraped: number;
+          inserted: number;
+          skipped: number;
+          uploaded: number;
+          linksApproved: number;
+          posted: number;
+        };
+      }>('/api/run-pipeline', { stage });
       await refreshAll();
-      showToast(`Pipeline (${stage}) completed.`);
+
+      const inserted = res.summary?.inserted ?? 0;
+      if (stage === 'scrape' || stage === 'all') {
+        if (inserted === 0) {
+          showToast('Scan complete — 0 new content found (all up to date)', 'info');
+        } else {
+          showToast(
+            `Scan complete — ${inserted} new content${inserted === 1 ? '' : 's'} found & queued!`,
+            'success'
+          );
+        }
+      } else {
+        showToast(`Pipeline (${stage}) completed.`, 'success');
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setRunning(false);
     }
@@ -316,6 +346,10 @@ export function App() {
 
           {activeTab === 'facebook' && <FacebookView />}
 
+          {activeTab === 'history' && (
+            <LogHistoryView logs={logs} onClearHistory={handleClearLogs} />
+          )}
+
           {activeTab === 'settings' && (
             <SettingsView
               settings={settings}
@@ -332,8 +366,16 @@ export function App() {
       <LiveTasksPanel logs={logs} onClearLogs={handleClearLogs} />
 
       {toast && (
-        <div className="fixed right-6 bottom-6 z-50 rounded-xl border border-emerald-500/40 bg-[#0f1623] px-4 py-2.5 text-xs font-semibold text-emerald-300 shadow-2xl">
-          {toast}
+        <div
+          className={`fixed right-6 bottom-6 z-50 rounded-xl border bg-[#0f1623] px-4 py-2.5 text-xs font-semibold shadow-2xl ${
+            toast.variant === 'error'
+              ? 'border-rose-500/40 text-rose-300'
+              : toast.variant === 'info'
+              ? 'border-slate-700 text-slate-200'
+              : 'border-emerald-500/40 text-emerald-300'
+          }`}
+        >
+          {toast.message}
         </div>
       )}
     </div>

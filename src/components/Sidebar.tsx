@@ -1,5 +1,6 @@
 import {
   Globe,
+  History,
   Link2,
   Send,
   Settings,
@@ -28,6 +29,7 @@ const NAV_ITEMS: Array<{
   { id: 'links', label: 'Direct Links', icon: Link2 },
   { id: 'telegram', label: 'Telegram Bot', icon: Send },
   { id: 'facebook', label: 'Facebook Page', icon: Share2, badge: 'Soon' },
+  { id: 'history', label: 'Log History', icon: History },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

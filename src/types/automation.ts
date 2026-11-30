@@ -4,6 +4,7 @@ export type NavTab =
   | 'links'
   | 'telegram'
   | 'facebook'
+  | 'history'
   | 'settings';
 
 export interface AutomationSource {

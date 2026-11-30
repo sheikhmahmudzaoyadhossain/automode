@@ -131,11 +131,18 @@ function extractThumbFromHtml(html) {
   return '';
 }
 
-async function scrapeSource(source, skipDuplicates) {
+async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)') {
   await sbFetch(`automation_sources?id=eq.${source.id}`, {
     method: 'PATCH',
     body: JSON.stringify({ status: 'scanning' }),
   });
+
+  let originLabel = source.url;
+  try {
+    originLabel = new URL(source.url).origin;
+  } catch {
+    originLabel = source.url.replace(/\/+$/, '');
+  }
 
   try {
     const [queueRows, historyRows] = await Promise.all([
@@ -148,16 +155,26 @@ async function scrapeSource(source, skipDuplicates) {
     ]);
 
     const candidates = [];
-    const baseUrl = source.url.replace(/\/+$/, '');
-    const isBlogger = source.source_type === 'blogger' || baseUrl.includes('blogspot.com');
+    const isBlogger = source.source_type === 'blogger' || originLabel.includes('blogspot.com');
 
     if (isBlogger) {
-      const feedUrl = `${baseUrl}/feeds/posts/default?alt=json&max-results=50`;
+      const feedUrl = `${originLabel}/feeds/posts/default?alt=json&max-results=50`;
       const res = await fetch(feedUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeWorker/1.0)' },
       });
-      if (!res.ok) throw new Error(`Blogger feed HTTP ${res.status}`);
-      const json = await res.json();
+      if (!res.ok) throw new Error(`Blogger feed returned HTTP ${res.status} for ${originLabel}`);
+      const rawText = await res.text();
+      if (rawText.trimStart().startsWith('<')) {
+        throw new Error(
+          `Blogger feed returned HTML instead of JSON for ${originLabel}. Verify the site is a public Blogger site with feeds enabled.`
+        );
+      }
+      let json;
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Invalid JSON returned by Blogger feed at ${originLabel}.`);
+      }
       for (const entry of json.feed?.entry || []) {
         const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
         const html = entry.content?.$t || entry.summary?.$t || '';
@@ -227,8 +244,8 @@ async function scrapeSource(source, skipDuplicates) {
 
     await addLog(
       'SCRAPER',
-      'success',
-      `[${source.name}] Scraped ${candidates.length} posts — ${toInsert.length} new queued, ${skipped} duplicates skipped.`
+      toInsert.length > 0 ? 'success' : 'info',
+      `[${triggerType}] [${source.name} | ${originLabel}] Scraped ${candidates.length} posts — ${toInsert.length} new content, ${skipped} duplicates skipped.`
     );
   } catch (err) {
     await sbFetch(`automation_sources?id=eq.${source.id}`, {

@@ -18,6 +18,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   links: 'Direct Links',
   telegram: 'Telegram Bot',
   facebook: 'Facebook Page',
+  history: 'Log History',
   settings: 'Settings',
 };
 
