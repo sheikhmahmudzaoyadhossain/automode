@@ -17,6 +17,7 @@ import { DirectLinksView } from './components/DirectLinksView';
 import { TelegramBotView } from './components/TelegramBotView';
 import { FacebookView } from './components/FacebookView';
 import { LogHistoryView } from './components/LogHistoryView';
+import { R2StorageView } from './components/R2StorageView';
 import { SettingsView } from './components/SettingsView';
 
 export function App() {
@@ -313,15 +314,11 @@ export function App() {
   const handleDeleteQueueItem = async (queueId: string) => {
     setBusyItemId(queueId);
     try {
-      const target = queue.find((q) => q.id === queueId);
-      await supabase.from('automation_queue').delete().eq('id', queueId);
-      if (target && target.upload_status !== 'uploaded') {
-        await supabase
-          .from('scraped_history')
-          .delete()
-          .eq('source_post_url', target.source_post_url);
-      }
+      await callApi('/api/delete-item', { queueId });
       await refreshAll();
+      showToast('Deleted item (and R2 media if present).', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setBusyItemId(null);
     }
@@ -438,6 +435,14 @@ export function App() {
 
           {activeTab === 'history' && (
             <LogHistoryView logs={logs} onClearHistory={handleClearLogs} />
+          )}
+
+          {activeTab === 'r2' && (
+            <R2StorageView
+              settings={settings}
+              onSaveR2={handleSaveSettings}
+              onRefreshAll={refreshAll}
+            />
           )}
 
           {activeTab === 'settings' && (

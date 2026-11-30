@@ -1,3 +1,5 @@
+import { isR2Configured, mirrorUrlToR2, type R2Config } from './_r2';
+
 export interface Env {
   SUPABASE_URL?: string;
   VITE_SUPABASE_URL?: string;
@@ -35,6 +37,7 @@ export interface AutomationQueueItem {
   telegram_status: 'pending' | 'posted' | 'failed';
   telegram_message_id: string | null;
   facebook_status: string;
+  r2_key?: string | null;
   error_message: string | null;
 }
 
@@ -56,6 +59,12 @@ export interface AutomationSettings {
   dest_site_url: string;
   dest_supabase_url: string;
   dest_supabase_service_key: string;
+  r2_enabled: boolean;
+  r2_endpoint: string;
+  r2_bucket_name: string;
+  r2_access_key_id: string;
+  r2_secret_access_key: string;
+  r2_public_url: string;
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {
@@ -254,7 +263,8 @@ export async function scrapeSource(
   env: Env,
   source: AutomationSource,
   skipDuplicates = true,
-  triggerType: 'Manual' | 'Auto (30-min)' = 'Manual'
+  triggerType: 'Manual' | 'Auto (30-min)' = 'Manual',
+  r2Cfg?: R2Config
 ): Promise<{ scraped: number; inserted: number; skipped: number }> {
   await sbFetch(env, `automation_sources?id=eq.${source.id}`, {
     method: 'PATCH',
@@ -358,17 +368,32 @@ export async function scrapeSource(
 
     scraped = candidates.length;
 
+    const useR2 = Boolean(r2Cfg?.r2_enabled && isR2Configured(r2Cfg));
     const toInsert = [];
     for (const item of candidates) {
       if (skipDuplicates && existingUrls.has(item.source_post_url)) {
         skipped++;
         continue;
       }
+      let finalThumb = item.thumbnail_url;
+      let r2Key: string | null = null;
+      if (useR2 && r2Cfg) {
+        try {
+          const mirrored = await mirrorUrlToR2(r2Cfg, item.thumbnail_url, 'thumbnails');
+          if (mirrored) {
+            finalThumb = mirrored.publicUrl;
+            r2Key = mirrored.r2Key;
+          }
+        } catch {
+          // Keep original thumbnail URL if mirroring fails
+        }
+      }
       toInsert.push({
         source_id: source.id,
         source_post_url: item.source_post_url,
         title: item.title,
-        thumbnail_url: item.thumbnail_url,
+        thumbnail_url: finalThumb,
+        r2_key: r2Key,
         video_parts: item.video_parts,
         upload_status: 'pending',
         link_status: 'pending',

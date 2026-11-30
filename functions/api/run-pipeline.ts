@@ -59,7 +59,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         'automation_sources?auto_scan=eq.true&order=created_at.asc'
       );
       for (const src of sources) {
-        const res = await scrapeSource(context.env, src, settings.skip_duplicates, 'Manual');
+        const res = await scrapeSource(
+          context.env,
+          src,
+          settings.skip_duplicates,
+          'Manual',
+          settings
+        );
         summary.scraped += res.scraped;
         summary.inserted += res.inserted;
         summary.skipped += res.skipped;

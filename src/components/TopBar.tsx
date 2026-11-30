@@ -19,6 +19,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   telegram: 'Telegram Bot',
   facebook: 'Facebook Page',
   history: 'Log History',
+  r2: 'R2 Storage',
   settings: 'Settings',
 };
 

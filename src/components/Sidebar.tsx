@@ -1,5 +1,6 @@
 import {
   Globe,
+  HardDrive,
   History,
   Link2,
   Send,
@@ -30,6 +31,7 @@ const NAV_ITEMS: Array<{
   { id: 'telegram', label: 'Telegram Bot', icon: Send },
   { id: 'facebook', label: 'Facebook Page', icon: Share2, badge: 'Soon' },
   { id: 'history', label: 'Log History', icon: History },
+  { id: 'r2', label: 'R2 Storage', icon: HardDrive },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

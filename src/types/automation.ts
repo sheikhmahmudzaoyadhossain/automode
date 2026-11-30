@@ -5,6 +5,7 @@ export type NavTab =
   | 'telegram'
   | 'facebook'
   | 'history'
+  | 'r2'
   | 'settings';
 
 export interface AutomationSource {
@@ -34,6 +35,7 @@ export interface AutomationQueueItem {
   telegram_status: 'pending' | 'posted' | 'failed';
   telegram_message_id: string | null;
   facebook_status: 'pending' | 'disabled';
+  r2_key?: string | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;
@@ -57,6 +59,12 @@ export interface AutomationSettings {
   dest_site_url: string;
   dest_supabase_url: string;
   dest_supabase_service_key: string;
+  r2_enabled: boolean;
+  r2_endpoint: string;
+  r2_bucket_name: string;
+  r2_access_key_id: string;
+  r2_secret_access_key: string;
+  r2_public_url: string;
   updated_at: string;
 }
 

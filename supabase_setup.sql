@@ -32,12 +32,14 @@ create table if not exists public.automation_queue (
   telegram_status text not null default 'pending' check (telegram_status in ('pending', 'posted', 'failed')),
   telegram_message_id text,
   facebook_status text not null default 'pending' check (facebook_status in ('pending', 'disabled')),
+  r2_key text,
   error_message text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
 alter table public.automation_queue add column if not exists link_status text not null default 'pending';
+alter table public.automation_queue add column if not exists r2_key text;
 
 -- 3. automation_settings (single-row config id = 1)
 create table if not exists public.automation_settings (
@@ -58,6 +60,12 @@ create table if not exists public.automation_settings (
   dest_site_url text not null default 'https://dekhbi-naki.pages.dev',
   dest_supabase_url text not null default '',
   dest_supabase_service_key text not null default '',
+  r2_enabled boolean not null default false,
+  r2_endpoint text not null default '',
+  r2_bucket_name text not null default '',
+  r2_access_key_id text not null default '',
+  r2_secret_access_key text not null default '',
+  r2_public_url text not null default '',
   updated_at timestamptz not null default now()
 );
 
@@ -68,6 +76,12 @@ alter table public.automation_settings add column if not exists site_logo_url te
 alter table public.automation_settings add column if not exists dest_site_url text not null default 'https://dekhbi-naki.pages.dev';
 alter table public.automation_settings add column if not exists dest_supabase_url text not null default '';
 alter table public.automation_settings add column if not exists dest_supabase_service_key text not null default '';
+alter table public.automation_settings add column if not exists r2_enabled boolean not null default false;
+alter table public.automation_settings add column if not exists r2_endpoint text not null default '';
+alter table public.automation_settings add column if not exists r2_bucket_name text not null default '';
+alter table public.automation_settings add column if not exists r2_access_key_id text not null default '';
+alter table public.automation_settings add column if not exists r2_secret_access_key text not null default '';
+alter table public.automation_settings add column if not exists r2_public_url text not null default '';
 
 insert into public.automation_settings (
   id,

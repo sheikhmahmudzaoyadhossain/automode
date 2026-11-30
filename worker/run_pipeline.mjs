@@ -1,7 +1,62 @@
 /**
- * AutoMode 30-Minute Background Worker (Node 20+ ESM, zero external deps)
- * Supports Dual-Supabase Architecture + Per-Stage Auto/Manual Gates + scraped_history.
+ * AutoMode 30-Minute Background Worker (Node 20+ ESM)
+ * Supports Dual-Supabase Architecture + Per-Stage Auto/Manual Gates + R2 Mirroring + scraped_history.
  */
+import { AwsClient } from 'aws4fetch';
+import { webcrypto } from 'node:crypto';
+
+const subtleCrypto = globalThis.crypto?.subtle || webcrypto.subtle;
+
+function isR2Configured(cfg) {
+  return Boolean(
+    cfg.r2_endpoint?.trim() &&
+      cfg.r2_bucket_name?.trim() &&
+      cfg.r2_access_key_id?.trim() &&
+      cfg.r2_secret_access_key?.trim() &&
+      cfg.r2_public_url?.trim()
+  );
+}
+
+async function mirrorUrlToR2(cfg, sourceUrl, folder = 'thumbnails') {
+  if (!cfg?.r2_enabled || !isR2Configured(cfg)) return null;
+  const trimmed = (sourceUrl || '').trim();
+  if (!trimmed) return null;
+  const pub = cfg.r2_public_url.trim().replace(/\/+$/, '');
+  if (trimmed.startsWith(`${pub}/`)) {
+    return { publicUrl: trimmed, r2Key: trimmed.slice(pub.length + 1) };
+  }
+  const res = await fetch(trimmed, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeR2/1.0)' },
+  });
+  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  const ct = res.headers.get('content-type') || 'image/jpeg';
+  const buf = await res.arrayBuffer();
+  let ext = 'jpg';
+  if (ct.includes('png')) ext = 'png';
+  else if (ct.includes('webp')) ext = 'webp';
+  else if (ct.includes('gif')) ext = 'gif';
+  const hashBuf = await subtleCrypto.digest('SHA-256', new TextEncoder().encode(trimmed));
+  const hash = Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 24);
+  const key = `${folder}/${hash}.${ext}`;
+  const client = new AwsClient({
+    accessKeyId: cfg.r2_access_key_id.trim(),
+    secretAccessKey: cfg.r2_secret_access_key.trim(),
+    service: 's3',
+    region: 'auto',
+  });
+  const endpoint = cfg.r2_endpoint.trim().replace(/\/+$/, '');
+  const bucket = cfg.r2_bucket_name.trim().replace(/^\/+|\/+$/g, '');
+  const putRes = await client.fetch(`${endpoint}/${bucket}/${key}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': ct, 'Cache-Control': 'public, max-age=31536000' },
+    body: buf,
+  });
+  if (!putRes.ok) throw new Error(`R2 PUT failed (${putRes.status})`);
+  return { publicUrl: `${pub}/${key}`, r2Key: key };
+}
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -131,7 +186,7 @@ function extractThumbFromHtml(html) {
   return '';
 }
 
-async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)') {
+async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)', settings = null) {
   await sbFetch(`automation_sources?id=eq.${source.id}`, {
     method: 'PATCH',
     body: JSON.stringify({ status: 'scanning' }),
@@ -207,11 +262,25 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
         skipped++;
         continue;
       }
+      let finalThumb = item.thumbnail_url;
+      let r2Key = null;
+      if (settings?.r2_enabled && isR2Configured(settings)) {
+        try {
+          const mirrored = await mirrorUrlToR2(settings, item.thumbnail_url, 'thumbnails');
+          if (mirrored) {
+            finalThumb = mirrored.publicUrl;
+            r2Key = mirrored.r2Key;
+          }
+        } catch {
+          // Fallback to original URL
+        }
+      }
       toInsert.push({
         source_id: source.id,
         source_post_url: item.source_post_url,
         title: item.title,
-        thumbnail_url: item.thumbnail_url,
+        thumbnail_url: finalThumb,
+        r2_key: r2Key,
         video_parts: item.video_parts,
         upload_status: 'pending',
         link_status: 'pending',
@@ -401,7 +470,7 @@ async function main() {
   if (settings.auto_scrape) {
     const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
     for (const src of sources) {
-      await scrapeSource(src, settings.skip_duplicates);
+      await scrapeSource(src, settings.skip_duplicates, 'Auto (30-min)', settings);
     }
   }
 

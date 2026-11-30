@@ -52,10 +52,26 @@ export function SettingsView({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setSiteLogoUrl(reader.result);
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const dataUrl = reader.result;
+      if (settings?.r2_enabled) {
+        try {
+          const res = await callApi<{ ok: boolean; publicUrl: string }>(
+            '/api/r2-upload',
+            {
+              dataUrl,
+              folder: 'branding',
+              oldUrl: siteLogoUrl,
+            }
+          );
+          setSiteLogoUrl(res.publicUrl);
+          return;
+        } catch {
+          // Fall back to base64 if R2 upload fails
+        }
       }
+      setSiteLogoUrl(dataUrl);
     };
     reader.readAsDataURL(file);
     e.target.value = '';

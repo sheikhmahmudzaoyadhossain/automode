@@ -21,6 +21,9 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Install worker dependencies
+        run: npm ci
+
       - name: Run AutoMode Background Pipeline
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
