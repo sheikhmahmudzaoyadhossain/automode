@@ -18,9 +18,29 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const ok = await requireAuth(context.request, context.env);
     if (!ok) return jsonResponse({ error: 'Unauthorized' }, 401);
 
-    const body = (await context.request.json()) as { photoId?: string };
+    const body = (await context.request.json()) as { photoId?: string; clearAll?: boolean };
+    if (body.clearAll) {
+      const [allPhotos, settings] = await Promise.all([
+        sbFetch<FbCollectedPhotoRow[]>(
+          context.env,
+          'fb_collected_photos?select=id,r2_key,r2_url'
+        ),
+        getSettings(context.env),
+      ]);
+      const items = allPhotos || [];
+      await Promise.all(
+        items.map((p) => (p.r2_key ? deleteFromR2(settings, p.r2_key).catch(() => undefined) : Promise.resolve()))
+      );
+      await sbFetch(
+        context.env,
+        'fb_collected_photos?id=neq.00000000-0000-0000-0000-000000000000',
+        { method: 'DELETE' }
+      );
+      return jsonResponse({ ok: true, clearedCount: items.length });
+    }
+
     if (!body.photoId) {
-      return jsonResponse({ error: 'photoId is required' }, 400);
+      return jsonResponse({ error: 'photoId or clearAll is required' }, 400);
     }
 
     const [rows, settings] = await Promise.all([

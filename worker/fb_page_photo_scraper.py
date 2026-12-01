@@ -55,10 +55,26 @@ def _get_lama():
     return _LAMA_ENGINE
 
 
+def compute_dhash(pil_img: Image.Image, hash_size: int = 8) -> str:
+    """Compute a 64-bit perceptual difference hash (dHash) for visual deduplication."""
+    gray = pil_img.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.LANCZOS)
+    pixels = list(gray.getdata())
+    bits = []
+    for row in range(hash_size):
+        row_start = row * (hash_size + 1)
+        for col in range(hash_size):
+            bits.append("1" if pixels[row_start + col] > pixels[row_start + col + 1] else "0")
+    hex_str = f"{int(''.join(bits), 2):0{hash_size * 2}x}"
+    return f"dhash_{hex_str}"
+
+
 def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
     """
-    Detect and seamlessly inpaint overlaid text & floating emojis in top (28%) and
-    bottom (42%) zones while protecting faces and preserving the full original aspect ratio.
+    Multi-signal overlay mask + AI LaMa inpainting:
+      - Protects detected faces (Haar cascade exclusion zone)
+      - Top Banner Zone (top 14%): bright/neon/high-contrast text strokes
+      - Bottom Overlay Zone (bottom 34%): HSV saturation + Canny edges + morphological closing + RapidOCR
+      - Dilates mask 15px and reconstructs background via SimpleLama (fallback: cv2.INPAINT_NS)
     Returns None if the image is a pure graphic/text banner.
     """
     try:
@@ -70,28 +86,28 @@ def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
     rgb = np.array(pil_img.convert("RGB"))
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     h, w = bgr.shape[:2]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
     # 1. Face exclusion mask so subject's face is never erased
     face_mask = np.zeros((h, w), dtype=np.uint8)
     try:
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
         face_cascade = cv2.CascadeClassifier(cascade_path)
         faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
         for (fx, fy, fw, fh) in faces:
-            pad_x = int(fw * 0.18)
-            pad_y = int(fh * 0.18)
+            pad_x = int(fw * 0.20)
+            pad_y = int(fh * 0.20)
             x1, y1 = max(0, fx - pad_x), max(0, fy - pad_y)
             x2, y2 = min(w, fx + fw + pad_x), min(h, fy + fh + pad_y)
             cv2.rectangle(face_mask, (x1, y1), (x2, y2), 255, -1)
     except Exception:
         pass
 
-    top_limit = int(h * 0.28)
-    bot_start = int(h * 0.58)
+    top_banner_end = int(h * 0.14)
+    bot_zone_start = int(h * 0.66)  # bottom 34%
     inpaint_mask = np.zeros((h, w), dtype=np.uint8)
 
-    # 2. OCR text detection (and pure-text-banner guard)
+    # 2. RapidOCR text detection + pure-text-banner guard
     ocr = _get_ocr()
     center_text_area = 0
     if ocr is not None:
@@ -101,62 +117,79 @@ def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
                 for item in result:
                     box = np.array(item[0], dtype=np.int32)
                     cy = float(np.mean(box[:, 1]))
-                    bx, by, bw, bh = cv2.boundingRect(box)
-                    if top_limit <= cy <= bot_start:
+                    _, _, bw, bh = cv2.boundingRect(box)
+                    if top_banner_end <= cy <= bot_zone_start:
                         center_text_area += bw * bh
-                    if cy < top_limit or cy > bot_start:
+                    if cy < int(h * 0.25) or cy > int(h * 0.62):
                         cv2.fillPoly(inpaint_mask, [box], 255)
         except Exception:
             pass
 
-    center_area = max(1, w * (bot_start - top_limit))
+    center_area = max(1, w * (bot_zone_start - top_banner_end))
     if center_text_area / center_area > 0.35:
-        # Pure graphic/text banner — skip
         return None
 
-    # 3. High-contrast / neon emoji & sticker blob detection in top/bottom overlay zones
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    # Bright saturated emojis/stickers OR bright white/yellow outlined text strokes
-    sat_mask = ((hsv[:, :, 1] > 145) & (hsv[:, :, 2] > 150)).astype(np.uint8) * 255
-    bright_mask = ((hsv[:, :, 1] < 45) & (hsv[:, :, 2] > 235)).astype(np.uint8) * 255
-    overlay_candidates = cv2.bitwise_or(sat_mask, bright_mask)
+    edges = cv2.Canny(gray, 90, 210)
 
-    zone_mask = np.zeros((h, w), dtype=np.uint8)
-    zone_mask[:top_limit, :] = 255
-    zone_mask[bot_start:, :] = 255
-    overlay_candidates = cv2.bitwise_and(overlay_candidates, zone_mask)
+    # 3. Top Banner Zone (top 14%): bright/high-contrast/neon text strokes (green, blue, white, yellow)
+    top_zone = np.zeros((h, w), dtype=np.uint8)
+    top_zone[:top_banner_end, :] = 255
+    top_sat = ((hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 130)).astype(np.uint8) * 255
+    top_bright = ((hsv[:, :, 1] < 60) & (hsv[:, :, 2] > 210)).astype(np.uint8) * 255
+    top_edges = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3)))
+    top_signal = cv2.bitwise_and(cv2.bitwise_or(cv2.bitwise_or(top_sat, top_bright), top_edges), top_zone)
+    top_closed = cv2.morphologyEx(top_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 7)))
+    num_top, lbl_top, st_top, _ = cv2.connectedComponentsWithStats(top_closed, connectivity=8)
+    for lbl in range(1, num_top):
+        area = st_top[lbl, cv2.CC_STAT_AREA]
+        if area >= max(60, int(w * h * 0.0002)):
+            inpaint_mask[lbl_top == lbl] = 255
 
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(overlay_candidates, connectivity=8)
-    min_blob = max(40, int((w * h) * 0.00015))
-    max_blob = int((w * h) * 0.04)
-    for lbl in range(1, num_labels):
-        area = stats[lbl, cv2.CC_STAT_AREA]
-        bw = stats[lbl, cv2.CC_STAT_WIDTH]
-        bh = stats[lbl, cv2.CC_STAT_HEIGHT]
-        if min_blob <= area <= max_blob and bw < w * 0.45 and bh < h * 0.22:
-            inpaint_mask[labels == lbl] = 255
+    # 4. Bottom Overlay Zone (bottom 34%): HSV saturation + Canny edges + morphological closing (Bangla text + 3D emojis)
+    bot_zone = np.zeros((h, w), dtype=np.uint8)
+    bot_zone[bot_zone_start:, :] = 255
+    bot_sat = ((hsv[:, :, 1] > 115) & (hsv[:, :, 2] > 130)).astype(np.uint8) * 255
+    bot_bright = ((hsv[:, :, 1] < 55) & (hsv[:, :, 2] > 220)).astype(np.uint8) * 255
+    bot_color = cv2.bitwise_or(bot_sat, bot_bright)
+    bot_edge_dense = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5)))
+    bot_combined = cv2.bitwise_and(cv2.bitwise_and(bot_color, bot_edge_dense), bot_zone)
+    # Also keep vivid emoji blobs even with smooth interiors
+    bot_vivid = cv2.bitwise_and(((hsv[:, :, 1] > 155) & (hsv[:, :, 2] > 150)).astype(np.uint8) * 255, bot_zone)
+    bot_signal = cv2.bitwise_or(bot_combined, bot_vivid)
+    bot_closed = cv2.morphologyEx(bot_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (21, 11)))
+
+    num_bot, lbl_bot, st_bot, _ = cv2.connectedComponentsWithStats(bot_closed, connectivity=8)
+    min_bot_blob = max(80, int(w * h * 0.00025))
+    max_bot_blob = int(w * h * 0.14)
+    for lbl in range(1, num_bot):
+        area = st_bot[lbl, cv2.CC_STAT_AREA]
+        if min_bot_blob <= area <= max_bot_blob:
+            inpaint_mask[lbl_bot == lbl] = 255
 
     # Protect faces
     inpaint_mask = cv2.bitwise_and(inpaint_mask, cv2.bitwise_not(face_mask))
-
     if np.count_nonzero(inpaint_mask) == 0:
         return pil_img
 
-    # 4. Dilate mask (13px) to cover outlines and drop shadows
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    # 5. Dilate combined mask (15px) so outlines & drop shadows are 100% covered
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
     dilated_mask = cv2.dilate(inpaint_mask, kernel, iterations=1)
     dilated_mask = cv2.bitwise_and(dilated_mask, cv2.bitwise_not(face_mask))
 
-    # 5. Seamless Inpainting (LaMa if available, else OpenCV Telea)
+    # 6. True AI LaMa Inpainting (fallback to cv2.INPAINT_NS)
     lama = _get_lama()
     if lama is not None:
         try:
             mask_pil = Image.fromarray(dilated_mask, mode="L")
-            return lama(pil_img.convert("RGB"), mask_pil)
+            inpainted = lama(pil_img.convert("RGB"), mask_pil)
+            if inpainted.size != (w, h):
+                inpainted = inpainted.crop((0, 0, w, h))
+            return inpainted
         except Exception:
             pass
 
-    inpainted_bgr = cv2.inpaint(bgr, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+    inpainted_bgr = cv2.inpaint(bgr, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
     inpainted_rgb = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)
     return Image.fromarray(inpainted_rgb)
 
@@ -430,9 +463,6 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
             break
         img_url = item["url"]
         stable_path = img_url.split("?")[0]
-        source_hash = hashlib.sha256(stable_path.encode("utf-8")).hexdigest()[:24]
-        if source_hash in existing_hashes:
-            continue
 
         try:
             req = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -444,8 +474,14 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
             with Image.open(io.BytesIO(raw_bytes)) as im:
                 if im.width < 180 or im.height < 180:
                     continue
+                rgb_img = im.convert("RGB")
+                # Perceptual visual deduplication (dHash) so identical photos are never uploaded twice
+                source_hash = compute_dhash(rgb_img)
+                if source_hash in existing_hashes:
+                    continue
+
                 # Preserve full original frame & aspect ratio; erase overlaid text/emojis
-                cleaned = erase_text_and_emojis(im.convert("RGB"))
+                cleaned = erase_text_and_emojis(rgb_img)
                 if cleaned is None:
                     continue
                 enhanced = enhance_to_hd(cleaned, min_width=1080)

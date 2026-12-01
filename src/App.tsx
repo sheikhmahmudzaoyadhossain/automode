@@ -551,6 +551,24 @@ export function App() {
                 setFbCollectedPhotos((prev) => prev.filter((p) => p.id !== photoId));
                 showToast('Photo deleted from Cloudflare R2 & gallery.', 'success');
               }}
+              onClearAllCollectedPhotos={async () => {
+                if (!session?.access_token) return;
+                const res = await fetch('/api/delete-fb-photo', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                  body: JSON.stringify({ clearAll: true }),
+                });
+                const data = (await res.json()) as { error?: string; clearedCount?: number };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to clear R2 gallery', 'error');
+                  return;
+                }
+                setFbCollectedPhotos([]);
+                showToast(`Cleared ${data.clearedCount ?? 0} photos from R2 & gallery.`, 'success');
+              }}
             />
           )}
 

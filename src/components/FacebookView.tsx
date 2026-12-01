@@ -9,6 +9,7 @@ interface FacebookViewProps {
   onSaveFbSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
   onTriggerPhotoScrape: (scrapeUrl: string) => Promise<void>;
   onDeleteCollectedPhoto: (photoId: string) => Promise<void>;
+  onClearAllCollectedPhotos: () => Promise<void>;
 }
 
 export function FacebookView({
@@ -18,6 +19,7 @@ export function FacebookView({
   onSaveFbSettings,
   onTriggerPhotoScrape,
   onDeleteCollectedPhoto,
+  onClearAllCollectedPhotos,
 }: FacebookViewProps) {
   const [enabled, setEnabled] = useState(settings?.fb_reels_enabled ?? false);
   const [times, setTimes] = useState(
@@ -35,6 +37,7 @@ export function FacebookView({
   const [saving, setSaving] = useState(false);
   const [scraping, setScraping] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -69,6 +72,15 @@ export function FacebookView({
       await onDeleteCollectedPhoto(photoId);
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleClearAll = async () => {
+    setClearingAll(true);
+    try {
+      await onClearAllCollectedPhotos();
+    } finally {
+      setClearingAll(false);
     }
   };
 
@@ -225,9 +237,22 @@ export function FacebookView({
               Collected R2 Photos Gallery ({collectedPhotos.length})
             </h3>
           </div>
-          <span className="text-[11px] text-slate-400">
-            {collectedPhotos.filter((p) => !p.used_in_reel).length} Ready
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-slate-400">
+              {collectedPhotos.filter((p) => !p.used_in_reel).length} Ready
+            </span>
+            {collectedPhotos.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearAll}
+                disabled={clearingAll}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                {clearingAll ? 'Clearing...' : 'Clear All'}
+              </button>
+            )}
+          </div>
         </div>
 
         {collectedPhotos.length === 0 ? (
