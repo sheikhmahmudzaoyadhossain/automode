@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from collect_safe_photos import collect_safe_photos, load_manifest
 from reel_maker import BASE_DIR, SAFE_PHOTOS_DIR, create_reel, is_safe_content
 
 SESSION_DIR = BASE_DIR / "fb_session"
@@ -78,30 +79,42 @@ def add_log(stage: str, level: str, message: str):
         pass
 
 
+def _find_unposted_safe_photo(posted_keys: set[str]) -> dict | None:
+    SAFE_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
+    exts = {".jpg", ".jpeg", ".png", ".webp"}
+    files = sorted(
+        [p for p in SAFE_PHOTOS_DIR.iterdir() if p.suffix.lower() in exts],
+        key=lambda p: p.name.lower(),
+    )
+    manifest = load_manifest()
+    for p in files:
+        key = f"safe_photo:{p.name}"
+        if key in posted_keys or not is_safe_content(p.stem):
+            continue
+        dest_url = (manifest.get(p.name) or {}).get("destination_url") or SITE_BASE_URL
+        return {
+            "source_key": key,
+            "local_image_path": str(p),
+            "cleanup_image": False,
+            "comment_url": dest_url,
+            "image_url": p.name,
+        }
+    return None
+
+
 def pick_next_image(source_mode: str, posted_keys: set[str]) -> dict | None:
-    """Return {source_key, local_image_path, cleanup_image, title_hint, comment_url}."""
+    """Return {source_key, local_image_path, cleanup_image, comment_url, image_url}."""
     if source_mode == "safe_photos":
-        SAFE_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
-        exts = {".jpg", ".jpeg", ".png", ".webp"}
-        files = sorted(
-            [p for p in SAFE_PHOTOS_DIR.iterdir() if p.suffix.lower() in exts],
-            key=lambda p: p.name.lower(),
-        )
-        for p in files:
-            key = f"safe_photo:{p.name}"
-            if key in posted_keys:
-                continue
-            if not is_safe_content(p.stem):
-                continue
-            return {
-                "source_key": key,
-                "local_image_path": str(p),
-                "cleanup_image": False,
-                "title_hint": p.stem.replace("_", " ").replace("-", " "),
-                "comment_url": SITE_BASE_URL,
-                "image_url": p.name,
-            }
-        return None
+        picked = _find_unposted_safe_photo(posted_keys)
+        if not picked:
+            try:
+                added = collect_safe_photos(limit=10)
+                if added:
+                    add_log("SCHEDULER", "info", f"Auto-refilled {len(added)} HD safe photos into assets/safe_photos/.")
+                    picked = _find_unposted_safe_photo(posted_keys)
+            except Exception as exc:
+                add_log("SCHEDULER", "warn", f"Safe photo auto-refill warning: {exc}")
+        return picked
 
     # website_thumbs mode: pull uploaded items from automation_queue with SFW filter
     rows = sb_fetch(
@@ -124,7 +137,6 @@ def pick_next_image(source_mode: str, posted_keys: set[str]) -> dict | None:
             "source_key": key,
             "local_image_path": tmp.name,
             "cleanup_image": True,
-            "title_hint": title,
             "comment_url": row.get("destination_url") or SITE_BASE_URL,
             "image_url": thumb,
         }
@@ -429,7 +441,6 @@ async def main():
         reel_meta = create_reel(
             candidate["local_image_path"],
             tmp_mp4.name,
-            title_hint=candidate["title_hint"],
         )
         print("Rendered sample Reel:", reel_meta)
 
@@ -485,7 +496,7 @@ async def main():
                     {
                         "source_key": candidate["source_key"],
                         "image_url": candidate["image_url"],
-                        "hook_text": candidate["title_hint"],
+                        "hook_text": "SFW Reel (failed)",
                         "caption": "",
                         "first_comment_url": candidate["comment_url"],
                         "status": "failed",

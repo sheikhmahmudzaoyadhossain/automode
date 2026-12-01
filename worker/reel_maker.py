@@ -31,17 +31,22 @@ FPS = 30
 DURATION_SEC = 9
 
 UNSAFE_KEYWORDS = {
-    "nude", "naked", "nsfw", "porn", "xxx", "sex", "fuck", "boobs", "pussy",
-    "dick", "cock", "nipple", "hentai", "adult", "18+", "strip", "bikini",
+    "nude", "naked", "nsfw", "porn", "xxx", "sex", "fuck", "boobs", "boob", "tits",
+    "pussy", "dick", "cock", "nipple", "hentai", "adult", "18+", "strip", "bikini",
     "lingerie", "bra", "panty", "erotic", "explicit", "hardcore", "fingering",
+    "bhabi", "kiss", "kissing", "hot", "sexy", "aunty", "milf", "mms", "leaked",
+    "scandal", "bedroom", "cleavage", "horny", "thirsty", "intimate", "seductive",
+    "uncensored", "booty",
 }
 
 TOP_HOOKS = [
     "নতুন কালেকশন ২০২৬ ✨",
+    "আজকের সবচেয়ে ভাইরাল ক্লিপ 🔥",
+    "এই ভিডিওটি মিস করবেন না 👀",
+    "ফুল ভিডিও পিন কমেন্টে 👇",
     "২০২৩ বনাম ২০২৬ 🔥",
     "দেখলেই চমকে যাবেন 👀",
     "আজকের ট্রেন্ডিং আপডেট ⚡",
-    "মিস করবেন না 🔥",
     "TOP TRENDING 2026 ✨",
 ]
 
@@ -209,8 +214,11 @@ def create_reel(
     if not is_safe_content(f"{Path(image_path).name} {title_hint}"):
         raise ValueError(f"Blocked by SFW safety filter: {title_hint or image_path}")
 
+    # Enforce curated SFW hook pool: never render arbitrary/raw website titles on screen
+    safe_hook = top_hook if (top_hook and top_hook in TOP_HOOKS) else random.choice(TOP_HOOKS)
+
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    base_img, chosen_hook = build_base_frame(image_path, top_hook=top_hook)
+    base_img, chosen_hook = build_base_frame(image_path, top_hook=safe_hook)
     final_img = add_text_overlay(base_img, chosen_hook)
 
     output_mp4 = Path(output_mp4)
