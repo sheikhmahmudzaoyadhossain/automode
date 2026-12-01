@@ -27,11 +27,11 @@ const TAB_TITLES: Record<NavTab, string> = {
 function computeRemainingSeconds(
   lastAutoScanAt: string | null,
   scanIntervalMinutes: number
-): number {
-  const intervalMs = Math.max(scanIntervalMinutes, 1) * 60 * 1000;
-  if (!lastAutoScanAt) return Math.floor(intervalMs / 1000);
+): number | null {
+  if (!lastAutoScanAt) return null;
   const lastMs = new Date(lastAutoScanAt).getTime();
-  if (Number.isNaN(lastMs)) return Math.floor(intervalMs / 1000);
+  if (Number.isNaN(lastMs)) return null;
+  const intervalMs = Math.max(scanIntervalMinutes, 1) * 60 * 1000;
   const nextScanTime = lastMs + intervalMs;
   return Math.max(0, Math.floor((nextScanTime - Date.now()) / 1000));
 }
@@ -56,13 +56,13 @@ export function TopBar({
   onToggleAutoMode,
   onRunNow,
 }: TopBarProps) {
-  const [secondsLeft, setSecondsLeft] = useState(() =>
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(() =>
     computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes)
   );
 
   useEffect(() => {
     setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
-    if (!masterAutoMode) return;
+    if (!masterAutoMode || !lastAutoScanAt) return;
     const timer = setInterval(() => {
       setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
     }, 1000);
@@ -82,7 +82,9 @@ export function TopBar({
           <Clock className="h-3.5 w-3.5 text-emerald-400" />
           <span>
             {masterAutoMode
-              ? `${scanIntervalMinutes}-Min Auto-Scan Active (${formatCountdown(secondsLeft)})`
+              ? secondsLeft !== null
+                ? `${scanIntervalMinutes}-Min Auto-Scan Active (${formatCountdown(secondsLeft)})`
+                : `${scanIntervalMinutes}-Min Auto-Scan Active (Syncing...)`
               : 'Auto-Scan Paused'}
           </span>
         </div>

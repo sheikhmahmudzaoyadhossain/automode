@@ -75,13 +75,21 @@ export function App() {
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
     if (setRes.data) {
       const loaded = setRes.data as AutomationSettings;
-      if (loaded.master_auto_mode && !loaded.last_auto_scan_at) {
-        const nowIso = new Date().toISOString();
-        loaded.last_auto_scan_at = nowIso;
-        void supabase
+      const storedLocal = localStorage.getItem('automode_last_auto_scan_at');
+
+      if (loaded.last_auto_scan_at) {
+        localStorage.setItem('automode_last_auto_scan_at', loaded.last_auto_scan_at);
+      } else if (loaded.master_auto_mode) {
+        const fallbackTs = storedLocal || new Date().toISOString();
+        loaded.last_auto_scan_at = fallbackTs;
+        localStorage.setItem('automode_last_auto_scan_at', fallbackTs);
+        const { error: initErr } = await supabase
           .from('automation_settings')
-          .update({ last_auto_scan_at: nowIso })
-          .eq('id', 1);
+          .update({ last_auto_scan_at: fallbackTs })
+          .eq('id', loaded.id);
+        if (initErr) {
+          console.error('Failed to persist last_auto_scan_at:', initErr.message);
+        }
       }
       setSettings(loaded);
     }
@@ -105,12 +113,15 @@ export function App() {
       updated_at: new Date().toISOString(),
     };
     if (next && !settings.last_auto_scan_at) {
-      patch.last_auto_scan_at = new Date().toISOString();
+      const fallbackTs =
+        localStorage.getItem('automode_last_auto_scan_at') || new Date().toISOString();
+      patch.last_auto_scan_at = fallbackTs;
+      localStorage.setItem('automode_last_auto_scan_at', fallbackTs);
     }
     const { error } = await supabase
       .from('automation_settings')
       .update(patch)
-      .eq('id', 1);
+      .eq('id', settings.id);
     if (error) {
       showToast(error.message);
       return;
@@ -187,6 +198,9 @@ export function App() {
         '/api/run-pipeline',
         { stage }
       );
+      if (stage === 'scrape' || stage === 'all') {
+        localStorage.setItem('automode_last_auto_scan_at', new Date().toISOString());
+      }
       await refreshAll();
 
       let totalInserted = res.summary?.inserted ?? 0;
@@ -421,7 +435,10 @@ export function App() {
           siteName={siteName}
           masterAutoMode={settings?.master_auto_mode ?? true}
           scanIntervalMinutes={settings?.scan_interval_minutes ?? 30}
-          lastAutoScanAt={settings?.last_auto_scan_at ?? null}
+          lastAutoScanAt={
+            settings?.last_auto_scan_at ??
+            localStorage.getItem('automode_last_auto_scan_at')
+          }
           running={running}
           onToggleAutoMode={handleToggleAutoMode}
           onRunNow={() => handleRunStage('all')}
