@@ -222,10 +222,27 @@ export function extractPostMedia(
   };
 }
 
+export function normalizeUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    u.hash = '';
+    const pathname = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.origin.toLowerCase()}${pathname}${u.search}`;
+  } catch {
+    return rawUrl.trim().replace(/\/+$/, '');
+  }
+}
+
+export interface SubrequestCounter {
+  count: number;
+  limit: number;
+}
+
 export async function scrapeUniversalSource(
   sourceUrl: string,
   existingUrls: Set<string>,
-  maxNewPosts = 3
+  maxNewPosts = 2,
+  counter: SubrequestCounter = { count: 0, limit: 20 }
 ): Promise<{
   scraped: number;
   skipped: number;
@@ -234,9 +251,15 @@ export async function scrapeUniversalSource(
   remaining_scrape_estimate: number;
   strategy: string;
 }> {
+  const normalizedExisting = new Set<string>();
+  for (const u of existingUrls) {
+    normalizedExisting.add(normalizeUrl(u));
+  }
+
   const parsedSource = new URL(sourceUrl);
   const origin = parsedSource.origin;
 
+  counter.count++;
   const homeRes = await fetch(sourceUrl, { headers: BROWSER_HEADERS });
   if (!homeRes.ok) {
     throw new Error(`Website returned HTTP ${homeRes.status} for ${sourceUrl}`);
@@ -248,8 +271,9 @@ export async function scrapeUniversalSource(
   );
 
   // 1. Blogger / Blogspot (only if hostname/meta indicates Blogger; silent fallthrough on 404/non-JSON)
-  if (isBlogspotHost || isBloggerMeta) {
+  if ((isBlogspotHost || isBloggerMeta) && counter.count < counter.limit) {
     try {
+      counter.count++;
       const feedRes = await fetch(`${origin}/feeds/posts/default?alt=json&max-results=50`, {
         headers: { ...BROWSER_HEADERS, Accept: 'application/json' },
       });
@@ -275,11 +299,11 @@ export async function scrapeUniversalSource(
           for (const entry of entries) {
             const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
             if (!postUrl) continue;
-            if (existingUrls.has(postUrl)) {
+            if (normalizedExisting.has(normalizeUrl(postUrl))) {
               skipped++;
               continue;
             }
-            if (candidates.length >= maxNewPosts) {
+            if (candidates.length >= maxNewPosts || counter.count >= counter.limit) {
               remainingNew++;
               continue;
             }
@@ -323,21 +347,20 @@ export async function scrapeUniversalSource(
   ) => {
     const candidates: ScrapedPostCandidate[] = [];
     let skipped = 0;
-    const allNew: Array<{ url: string; title?: string; thumb?: string; contentHtml?: string }> = [];
+    let remainingNew = 0;
 
     for (const item of items) {
-      if (existingUrls.has(item.url)) {
+      if (normalizedExisting.has(normalizeUrl(item.url))) {
         skipped++;
         continue;
       }
-      allNew.push(item);
-    }
 
-    const toProcess = allNew.slice(0, maxNewPosts);
-    const remainingNew = Math.max(0, allNew.length - toProcess.length);
+      if (candidates.length >= maxNewPosts || counter.count >= counter.limit) {
+        remainingNew++;
+        continue;
+      }
 
-    for (const item of toProcess) {
-      // Fast-path: extract directly from inline WP content.rendered if it already has video URLs
+      // Fast-path: extract directly from inline WP content.rendered if it already has video URLs (0 subrequests!)
       if (item.contentHtml) {
         const inlineMedia = extractPostMedia(
           item.contentHtml,
@@ -351,7 +374,13 @@ export async function scrapeUniversalSource(
         }
       }
 
+      if (counter.count >= counter.limit) {
+        remainingNew++;
+        continue;
+      }
+
       try {
+        counter.count++;
         const pRes = await fetch(item.url, {
           headers: { ...BROWSER_HEADERS, Referer: origin },
         });
@@ -377,10 +406,12 @@ export async function scrapeUniversalSource(
   };
 
   // 2. WordPress REST API
-  try {
-    const wpRes = await fetch(`${origin}/wp-json/wp/v2/posts?per_page=25&_embed`, {
-      headers: { ...BROWSER_HEADERS, Accept: 'application/json', Referer: origin },
-    });
+  if (counter.count < counter.limit) {
+    try {
+      counter.count++;
+      const wpRes = await fetch(`${origin}/wp-json/wp/v2/posts?per_page=25&_embed`, {
+        headers: { ...BROWSER_HEADERS, Accept: 'application/json', Referer: origin },
+      });
     if (wpRes.ok) {
       const raw = await wpRes.text();
       if (!raw.trimStart().startsWith('<')) {
@@ -406,8 +437,10 @@ export async function scrapeUniversalSource(
   } catch {
     // Fall through to RSS / HTML
   }
+  }
 
   // 3. RSS / Atom Feed
+  if (counter.count < counter.limit) {
   try {
     const rssHref =
       homeHtml.match(
@@ -415,6 +448,7 @@ export async function scrapeUniversalSource(
       )?.[1] || `${origin}/feed/`;
     const rssUrl = resolveUrl(rssHref, origin);
     if (rssUrl) {
+      counter.count++;
       const rssRes = await fetch(rssUrl, { headers: BROWSER_HEADERS });
       if (rssRes.ok) {
         const xml = await rssRes.text();
@@ -436,6 +470,7 @@ export async function scrapeUniversalSource(
     }
   } catch {
     // Fall through to Universal HTML Crawler
+  }
   }
 
   // 4. Universal 2-Step HTML Crawler
@@ -470,7 +505,7 @@ export async function scrapeUniversalSource(
   // Single-page fallback if the URL itself is a direct video/media page
   const single = extractPostMedia(homeHtml, sourceUrl);
   if (single) {
-    if (existingUrls.has(single.source_post_url)) {
+    if (normalizedExisting.has(normalizeUrl(single.source_post_url))) {
       return {
         scraped: 1,
         skipped: 1,

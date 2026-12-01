@@ -44,16 +44,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     };
 
     const runScrape = stage === 'scrape' || (stage === 'all' && settings.auto_scrape);
-    const runUpload =
-      stage === 'upload' ||
-      ((stage === 'all' || stage === 'scrape') && settings.auto_upload);
-    const runLink =
-      stage === 'link' ||
-      ((stage === 'all' || stage === 'scrape' || stage === 'upload') && settings.auto_link);
-    const runTelegram =
-      stage === 'telegram' ||
-      ((stage === 'all' || stage === 'scrape' || stage === 'upload' || stage === 'link') &&
-        settings.auto_telegram);
 
     if (runScrape) {
       const sources = await sbFetch<AutomationSource[]>(
@@ -75,6 +65,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         summary.remaining_scrape_estimate += res.remaining_scrape_estimate;
       }
     }
+
+    // Keep scrape invocations isolated from upload/telegram to stay strictly under Cloudflare's 50-subrequest limit
+    const runUpload =
+      stage === 'upload' ||
+      (stage === 'all' && !runScrape && settings.auto_upload);
+    const runLink =
+      stage === 'link' ||
+      (stage === 'upload' && settings.auto_link) ||
+      (stage === 'all' && !runScrape && settings.auto_link);
+    const runTelegram =
+      stage === 'telegram' ||
+      ((stage === 'upload' || stage === 'link') && settings.auto_telegram) ||
+      (stage === 'all' && !runScrape && settings.auto_telegram);
 
     if (runUpload) {
       const pendingUploads = await sbFetch<AutomationQueueItem[]>(

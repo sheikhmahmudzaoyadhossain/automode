@@ -1,5 +1,9 @@
 import { isR2Configured, mirrorUrlToR2, type R2Config } from './_r2';
-import { isImageUrl, scrapeUniversalSource } from './_universal_scraper';
+import {
+  isImageUrl,
+  scrapeUniversalSource,
+  type SubrequestCounter,
+} from './_universal_scraper';
 
 export interface Env {
   SUPABASE_URL?: string;
@@ -302,7 +306,8 @@ export async function scrapeSource(
         ])
       : new Set<string>();
 
-    const result = await scrapeUniversalSource(source.url, existingUrls, 3);
+    const counter: SubrequestCounter = { count: 2, limit: 20 };
+    const result = await scrapeUniversalSource(source.url, existingUrls, 2, counter);
     scraped = result.scraped;
     skipped = result.skipped;
 
@@ -311,8 +316,9 @@ export async function scrapeSource(
     for (const item of result.candidates) {
       let finalThumb = item.thumbnail_url;
       let r2Key: string | null = null;
-      if (useR2 && r2Cfg) {
+      if (useR2 && r2Cfg && counter.count + 2 <= counter.limit) {
         try {
+          counter.count += 2;
           const mirrored = await mirrorUrlToR2(r2Cfg, item.thumbnail_url, 'thumbnails');
           if (mirrored) {
             finalThumb = mirrored.publicUrl;
@@ -323,12 +329,19 @@ export async function scrapeSource(
         }
       }
 
-      // Cap R2 mirroring to up to 5 content images per post (6 total R2 images/post) to stay strictly under Cloudflare's 50-subrequest limit
+      // Cap R2 mirroring to up to 5 content images per post and respect hard subrequest limit (20)
       let mirroredContentImages = 0;
       const finalParts: string[] = [];
       for (const partUrl of item.video_parts) {
-        if (useR2 && r2Cfg && isImageUrl(partUrl) && mirroredContentImages < 5) {
+        if (
+          useR2 &&
+          r2Cfg &&
+          isImageUrl(partUrl) &&
+          mirroredContentImages < 5 &&
+          counter.count + 2 <= counter.limit
+        ) {
           try {
+            counter.count += 2;
             const mirroredPart = await mirrorUrlToR2(r2Cfg, partUrl, 'thumbnails');
             if (mirroredPart) {
               mirroredContentImages++;

@@ -211,6 +211,17 @@ export function App() {
       const shouldContinueTelegram =
         activeSettings?.auto_telegram || stage === 'telegram';
 
+      if ((stage === 'scrape' || stage === 'all') && activeSettings?.auto_upload) {
+        if ((res.summary?.remaining_upload_pending ?? 0) > 0 || totalInserted > 0) {
+          hasMoreUploads = true;
+        }
+      }
+      if ((stage === 'scrape' || stage === 'all') && activeSettings?.auto_telegram) {
+        if ((res.summary?.remaining_telegram_pending ?? 0) > 0) {
+          hasMoreTelegram = true;
+        }
+      }
+
       guard = 0;
       while (hasMoreUploads && shouldContinueUploads && guard < 40) {
         guard++;
