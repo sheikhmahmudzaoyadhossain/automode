@@ -73,7 +73,18 @@ export function App() {
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
-    if (setRes.data) setSettings(setRes.data as AutomationSettings);
+    if (setRes.data) {
+      const loaded = setRes.data as AutomationSettings;
+      if (loaded.master_auto_mode && !loaded.last_auto_scan_at) {
+        const nowIso = new Date().toISOString();
+        loaded.last_auto_scan_at = nowIso;
+        void supabase
+          .from('automation_settings')
+          .update({ last_auto_scan_at: nowIso })
+          .eq('id', 1);
+      }
+      setSettings(loaded);
+    }
     if (logRes.data) setLogs(logRes.data as AutomationLog[]);
   }, [session]);
 
@@ -89,15 +100,22 @@ export function App() {
   const handleToggleAutoMode = async () => {
     if (!settings) return;
     const next = !settings.master_auto_mode;
+    const patch: Partial<AutomationSettings> = {
+      master_auto_mode: next,
+      updated_at: new Date().toISOString(),
+    };
+    if (next && !settings.last_auto_scan_at) {
+      patch.last_auto_scan_at = new Date().toISOString();
+    }
     const { error } = await supabase
       .from('automation_settings')
-      .update({ master_auto_mode: next, updated_at: new Date().toISOString() })
+      .update(patch)
       .eq('id', 1);
     if (error) {
       showToast(error.message);
       return;
     }
-    setSettings({ ...settings, master_auto_mode: next });
+    setSettings({ ...settings, ...patch });
     showToast(`Auto Mode turned ${next ? 'ON' : 'OFF'}`);
   };
 
@@ -394,6 +412,7 @@ export function App() {
         queueCount={pendingCount}
         siteName={siteName}
         siteLogoUrl={siteLogoUrl}
+        scanIntervalMinutes={settings?.scan_interval_minutes ?? 30}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -402,6 +421,7 @@ export function App() {
           siteName={siteName}
           masterAutoMode={settings?.master_auto_mode ?? true}
           scanIntervalMinutes={settings?.scan_interval_minutes ?? 30}
+          lastAutoScanAt={settings?.last_auto_scan_at ?? null}
           running={running}
           onToggleAutoMode={handleToggleAutoMode}
           onRunNow={() => handleRunStage('all')}
@@ -460,7 +480,11 @@ export function App() {
           {activeTab === 'facebook' && <FacebookView />}
 
           {activeTab === 'history' && (
-            <LogHistoryView logs={logs} onClearHistory={handleClearLogs} />
+            <LogHistoryView
+              logs={logs}
+              scanIntervalMinutes={settings?.scan_interval_minutes ?? 30}
+              onClearHistory={handleClearLogs}
+            />
           )}
 
           {activeTab === 'r2' && (

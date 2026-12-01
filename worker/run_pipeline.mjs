@@ -63,6 +63,7 @@ const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL 
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const SITE_BASE_URL = (process.env.SITE_BASE_URL || 'https://dekhbi-naki.pages.dev').replace(/\/+$/, '');
 const FORCE = process.argv.includes('--force');
+const IS_MANUAL_DISPATCH = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' || FORCE;
 
 if (!SUPABASE_URL || !SERVICE_KEY) {
   console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables.');
@@ -431,17 +432,38 @@ async function main() {
     throw new Error('automation_settings row (id=1) missing.');
   }
 
-  if (!settings.master_auto_mode && !FORCE) {
-    await addLog('SCHEDULER', 'info', '30-min auto-scan skipped (Master Auto Mode is OFF).');
+  const scanInterval = Math.max(Number(settings.scan_interval_minutes) || 30, 5);
+
+  if (!settings.master_auto_mode && !IS_MANUAL_DISPATCH) {
+    await addLog('SCHEDULER', 'info', `${scanInterval}-min auto-scan skipped (Master Auto Mode is OFF).`);
     return;
   }
 
-  await addLog('SCHEDULER', 'info', 'Running 30-min auto-scan pipeline...');
+  if (!IS_MANUAL_DISPATCH && settings.last_auto_scan_at) {
+    const lastMs = new Date(settings.last_auto_scan_at).getTime();
+    if (!Number.isNaN(lastMs)) {
+      const elapsedMinutes = (Date.now() - lastMs) / 60000;
+      if (elapsedMinutes < scanInterval - 2) {
+        console.log(
+          `[SCHEDULER] Skipping scan: ${elapsedMinutes.toFixed(1)}/${scanInterval} min elapsed since last_auto_scan_at.`
+        );
+        return;
+      }
+    }
+  }
+
+  const triggerLabel = IS_MANUAL_DISPATCH ? 'Manual' : `Auto (${scanInterval}-min)`;
+  await addLog('SCHEDULER', 'info', `Running ${scanInterval}-min auto-scan pipeline (${triggerLabel})...`);
+
+  await sbFetch('automation_settings?id=eq.1', {
+    method: 'PATCH',
+    body: JSON.stringify({ last_auto_scan_at: new Date().toISOString() }),
+  });
 
   if (settings.auto_scrape) {
     const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
     for (const src of sources) {
-      await scrapeSource(src, settings.skip_duplicates, 'Auto (30-min)', settings);
+      await scrapeSource(src, settings.skip_duplicates, triggerLabel, settings);
     }
   }
 

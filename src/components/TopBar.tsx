@@ -7,6 +7,7 @@ interface TopBarProps {
   siteName: string;
   masterAutoMode: boolean;
   scanIntervalMinutes: number;
+  lastAutoScanAt: string | null;
   running: boolean;
   onToggleAutoMode: () => void;
   onRunNow: () => void;
@@ -23,31 +24,50 @@ const TAB_TITLES: Record<NavTab, string> = {
   settings: 'Settings',
 };
 
+function computeRemainingSeconds(
+  lastAutoScanAt: string | null,
+  scanIntervalMinutes: number
+): number {
+  const intervalMs = Math.max(scanIntervalMinutes, 1) * 60 * 1000;
+  if (!lastAutoScanAt) return Math.floor(intervalMs / 1000);
+  const lastMs = new Date(lastAutoScanAt).getTime();
+  if (Number.isNaN(lastMs)) return Math.floor(intervalMs / 1000);
+  const nextScanTime = lastMs + intervalMs;
+  return Math.max(0, Math.floor((nextScanTime - Date.now()) / 1000));
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const hrs = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export function TopBar({
   activeTab,
   siteName,
   masterAutoMode,
   scanIntervalMinutes,
+  lastAutoScanAt,
   running,
   onToggleAutoMode,
   onRunNow,
 }: TopBarProps) {
-  const [secondsLeft, setSecondsLeft] = useState(scanIntervalMinutes * 60);
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes)
+  );
 
   useEffect(() => {
-    setSecondsLeft(scanIntervalMinutes * 60);
-  }, [scanIntervalMinutes]);
-
-  useEffect(() => {
+    setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
     if (!masterAutoMode) return;
     const timer = setInterval(() => {
-      setSecondsLeft((prev) => (prev <= 1 ? scanIntervalMinutes * 60 : prev - 1));
+      setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
     }, 1000);
     return () => clearInterval(timer);
-  }, [masterAutoMode, scanIntervalMinutes]);
-
-  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
-  const secs = String(secondsLeft % 60).padStart(2, '0');
+  }, [masterAutoMode, scanIntervalMinutes, lastAutoScanAt]);
 
   return (
     <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800/80 bg-[#0b1120]/90 px-6 backdrop-blur">
@@ -62,7 +82,7 @@ export function TopBar({
           <Clock className="h-3.5 w-3.5 text-emerald-400" />
           <span>
             {masterAutoMode
-              ? `${scanIntervalMinutes}-Min Auto-Scan Active (${mins}:${secs})`
+              ? `${scanIntervalMinutes}-Min Auto-Scan Active (${formatCountdown(secondsLeft)})`
               : 'Auto-Scan Paused'}
           </span>
         </div>

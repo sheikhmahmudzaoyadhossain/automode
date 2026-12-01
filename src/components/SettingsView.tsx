@@ -318,7 +318,7 @@ export function SettingsView({
         <div className="space-y-3">
           {[
             {
-              label: 'Master Auto Mode (30-Min Background Pipeline)',
+              label: `Master Auto Mode (${intervalMins || 30}-Min Background Pipeline)`,
               checked: masterAuto,
               onChange: setMasterAuto,
             },

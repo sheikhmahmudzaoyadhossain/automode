@@ -69,8 +69,11 @@ create table if not exists public.automation_settings (
   r2_access_key_id text not null default '',
   r2_secret_access_key text not null default '',
   r2_public_url text not null default '',
+  last_auto_scan_at timestamptz,
   updated_at timestamptz not null default now()
 );
+
+alter table public.automation_settings add column if not exists last_auto_scan_at timestamptz;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;

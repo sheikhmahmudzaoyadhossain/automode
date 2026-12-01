@@ -17,6 +17,7 @@ interface SidebarProps {
   queueCount: number;
   siteName: string;
   siteLogoUrl: string;
+  scanIntervalMinutes: number;
 }
 
 const NAV_ITEMS: Array<{
@@ -41,7 +42,12 @@ export function Sidebar({
   queueCount,
   siteName,
   siteLogoUrl,
+  scanIntervalMinutes,
 }: SidebarProps) {
+  const intervalLabel =
+    scanIntervalMinutes >= 60 && scanIntervalMinutes % 60 === 0
+      ? `${scanIntervalMinutes}-min (${scanIntervalMinutes / 60}h)`
+      : `${scanIntervalMinutes}-min`;
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800/80 bg-[#0b1120]">
       <div className="flex h-16 items-center gap-3 border-b border-slate-800/80 px-5">
@@ -101,7 +107,7 @@ export function Sidebar({
         <div className="rounded-xl border border-slate-800 bg-[#090d16] p-3">
           <div className="text-[11px] font-semibold text-slate-300">Cloudflare + GitHub</div>
           <div className="mt-1 text-[11px] text-slate-500">
-            PC-off 30-min cron active via GitHub Actions
+            PC-off {intervalLabel} cron active via GitHub Actions
           </div>
         </div>
       </div>

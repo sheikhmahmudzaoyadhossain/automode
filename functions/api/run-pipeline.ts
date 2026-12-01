@@ -46,6 +46,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const runScrape = stage === 'scrape' || (stage === 'all' && settings.auto_scrape);
 
     if (runScrape) {
+      await sbFetch(context.env, 'automation_settings?id=eq.1', {
+        method: 'PATCH',
+        body: JSON.stringify({ last_auto_scan_at: new Date().toISOString() }),
+      });
       const sources = await sbFetch<AutomationSource[]>(
         context.env,
         'automation_sources?auto_scan=eq.true&order=created_at.asc'

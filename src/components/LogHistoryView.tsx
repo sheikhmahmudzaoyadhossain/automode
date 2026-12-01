@@ -4,6 +4,7 @@ import type { AutomationLog } from '../types/automation';
 
 interface LogHistoryViewProps {
   logs: AutomationLog[];
+  scanIntervalMinutes: number;
   onClearHistory: () => Promise<void>;
 }
 
@@ -25,10 +26,14 @@ function formatTimestamp(iso: string): string {
   return `${datePart} • ${timePart}`;
 }
 
-function parseScanEntry(log: AutomationLog) {
+function parseScanEntry(log: AutomationLog, scanIntervalMinutes: number) {
   const msg = log.message;
-  const triggerMatch = msg.match(/^\[(Manual|Auto \(30-min\))\]/);
-  const trigger = triggerMatch ? triggerMatch[1] : log.stage === 'SCHEDULER' ? 'Auto (30-min)' : 'Manual';
+  const triggerMatch = msg.match(/^\[(Manual|Auto \([^)]+\))\]/);
+  const trigger = triggerMatch
+    ? triggerMatch[1]
+    : log.stage === 'SCHEDULER'
+    ? `Auto (${scanIntervalMinutes}-min)`
+    : 'Manual';
 
   // Extract [SourceName | https://...] or [SourceName]
   const srcMatch = msg.match(/\[([^\]|]+)\s*\|\s*(https?:\/\/[^\]]+)\]/);
@@ -53,17 +58,21 @@ function parseScanEntry(log: AutomationLog) {
   return { trigger, sourceLabel, newCount, dupCount };
 }
 
-export function LogHistoryView({ logs, onClearHistory }: LogHistoryViewProps) {
+export function LogHistoryView({
+  logs,
+  scanIntervalMinutes,
+  onClearHistory,
+}: LogHistoryViewProps) {
   const [filter, setFilter] = useState<FilterMode>('scans');
 
   const filtered = useMemo(() => {
     return logs.filter((log) => {
       if (filter === 'all') return true;
       if (filter === 'scans') return log.stage === 'SCRAPER';
-      const { newCount } = parseScanEntry(log);
+      const { newCount } = parseScanEntry(log, scanIntervalMinutes);
       return log.stage === 'SCRAPER' && newCount !== null && newCount > 0;
     });
-  }, [logs, filter]);
+  }, [logs, filter, scanIntervalMinutes]);
 
   return (
     <div className="space-y-4">
@@ -134,7 +143,10 @@ export function LogHistoryView({ logs, onClearHistory }: LogHistoryViewProps) {
                 </tr>
               ) : (
                 filtered.map((log) => {
-                  const { trigger, sourceLabel, newCount, dupCount } = parseScanEntry(log);
+                  const { trigger, sourceLabel, newCount, dupCount } = parseScanEntry(
+                    log,
+                    scanIntervalMinutes
+                  );
                   const resultLabel =
                     newCount === null
                       ? log.stage

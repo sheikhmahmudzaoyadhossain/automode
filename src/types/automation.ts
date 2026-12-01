@@ -65,6 +65,7 @@ export interface AutomationSettings {
   r2_access_key_id: string;
   r2_secret_access_key: string;
   r2_public_url: string;
+  last_auto_scan_at?: string | null;
   updated_at: string;
 }
 
