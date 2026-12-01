@@ -18,8 +18,10 @@ Run:
 import asyncio
 import json
 import os
+import random
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -129,16 +131,196 @@ def pick_next_image(source_mode: str, posted_keys: set[str]) -> dict | None:
     return None
 
 
+async def _human_delay(min_s: float = 1.2, max_s: float = 2.4):
+    await asyncio.sleep(random.uniform(min_s, max_s))
+
+
+async def _first_visible(root, selectors: list[str], timeout_ms: int = 3500, use_last: bool = False):
+    """Return the first visible locator matching any selector in order, or None."""
+    for sel in selectors:
+        try:
+            loc = root.locator(sel)
+            target = loc.last if use_last else loc.first
+            if await target.is_visible(timeout=timeout_ms):
+                return target
+        except Exception:
+            continue
+    return None
+
+
+async def _post_first_comment(page, target_url: str) -> bool:
+    """Post the Page's first comment with the Bangla CTA and destination link."""
+    comment_selectors = [
+        'div[role="textbox"][contenteditable="true"][aria-label*="comment" i]',
+        'div[role="textbox"][contenteditable="true"][aria-label*="Write a comment" i]',
+        'div[role="textbox"][contenteditable="true"]',
+    ]
+    comment_box = await _first_visible(page, comment_selectors, timeout_ms=6000)
+    if not comment_box:
+        add_log("SCHEDULER", "warn", "comment_posted: skipped (comment input box not found).")
+        return False
+
+    await comment_box.click()
+    await _human_delay(0.6, 1.1)
+    await comment_box.type("🔥 ফুল ভিডিওটি দেখার জন্য নিচের ওয়েবসাইট লিংকে ক্লিক করুন 👇", delay=25)
+    await page.keyboard.press("Shift+Enter")
+    await _human_delay(0.3, 0.6)
+    await comment_box.type(target_url, delay=20)
+    await _human_delay(0.7, 1.2)
+    await comment_box.press("Enter")
+    await _human_delay(3.0, 4.5)
+    add_log("SCHEDULER", "success", f"comment_posted: {target_url}")
+    return True
+
+
+async def _pin_first_comment(page, target_url: str) -> bool:
+    """Hover the Page's comment, open its More options (...) menu, and click Pin comment."""
+    comment_container_selectors = [
+        f'div[role="article"]:has-text("{target_url}")',
+        'div[role="article"]:has-text("ফুল ভিডিওটি দেখার জন্য")',
+        f'li:has-text("{target_url}")',
+    ]
+    comment_node = await _first_visible(page, comment_container_selectors, timeout_ms=5000, use_last=True)
+    if comment_node:
+        try:
+            await comment_node.scroll_into_view_if_needed()
+            await comment_node.hover()
+            await _human_delay(0.8, 1.4)
+        except Exception:
+            pass
+
+    search_root = comment_node or page
+    more_selectors = [
+        'div[role="button"][aria-label*="Hide or delete" i]',
+        'div[role="button"][aria-label*="More options" i]',
+        'div[role="button"][aria-label*="Comment options" i]',
+        'div[role="button"][aria-label*="More" i]',
+    ]
+    more_btn = await _first_visible(search_root, more_selectors, timeout_ms=3500)
+    if not more_btn and comment_node:
+        more_btn = await _first_visible(page, more_selectors, timeout_ms=3000, use_last=True)
+    if not more_btn:
+        add_log("SCHEDULER", "warn", "comment_pinned: skipped (comment '...' menu button not found).")
+        return False
+
+    await more_btn.click()
+    await _human_delay(1.0, 1.8)
+
+    pin_selectors = [
+        'div[role="menuitem"]:has-text("Pin comment")',
+        'div[role="menuitem"]:has-text("Pin")',
+        'span:has-text("Pin comment")',
+        'div[role="button"]:has-text("Pin comment")',
+    ]
+    pin_item = await _first_visible(page, pin_selectors, timeout_ms=4000)
+    if not pin_item:
+        await page.keyboard.press("Escape")
+        add_log("SCHEDULER", "warn", "comment_pinned: skipped ('Pin comment' option not found).")
+        return False
+
+    await pin_item.click()
+    await _human_delay(1.2, 2.0)
+
+    confirm_pin = await _first_visible(
+        page,
+        ['div[role="dialog"] div[role="button"]:has-text("Pin")', 'div[role="dialog"] button:has-text("Pin")'],
+        timeout_ms=2000,
+    )
+    if confirm_pin:
+        await confirm_pin.click()
+        await _human_delay(1.2, 2.0)
+
+    add_log("SCHEDULER", "success", "comment_pinned: first comment pinned at top.")
+    return True
+
+
+async def _lock_reel_comments(page) -> bool:
+    """Open Reel More options (...) -> Who can comment -> Profiles and Pages you mention -> Done/Save."""
+    try:
+        await page.keyboard.press("Escape")
+        await _human_delay(0.5, 0.9)
+    except Exception:
+        pass
+
+    reel_more_selectors = [
+        'div[role="button"][aria-label="Actions for this post"]',
+        'div[role="button"][aria-label*="More options for this reel" i]',
+        'div[role="button"][aria-label="More options"]',
+        'div[role="button"][aria-label*="More" i]',
+    ]
+    reel_more_btn = await _first_visible(page, reel_more_selectors, timeout_ms=4500)
+    if not reel_more_btn:
+        add_log("SCHEDULER", "warn", "comments_locked: skipped (Reel '...' menu button not found).")
+        return False
+
+    await reel_more_btn.click()
+    await _human_delay(1.0, 1.8)
+
+    who_selectors = [
+        'div[role="menuitem"]:has-text("Who can comment on your post?")',
+        'div[role="menuitem"]:has-text("Who can comment on this reel?")',
+        'div[role="menuitem"]:has-text("Who can comment")',
+        'span:has-text("Who can comment")',
+    ]
+    who_item = await _first_visible(page, who_selectors, timeout_ms=4500)
+    if not who_item:
+        await page.keyboard.press("Escape")
+        add_log("SCHEDULER", "warn", "comments_locked: skipped ('Who can comment' menu item not found).")
+        return False
+
+    await who_item.click()
+    await _human_delay(1.2, 2.0)
+
+    option_selectors = [
+        'div[role="dialog"] div[role="radio"]:has-text("Profiles and Pages you mention")',
+        'div[role="dialog"] label:has-text("Profiles and Pages you mention")',
+        'div[role="dialog"] span:has-text("Profiles and Pages you mention")',
+        'div[role="radio"]:has-text("Profiles and Pages you mention")',
+    ]
+    mention_option = await _first_visible(page, option_selectors, timeout_ms=5000)
+    if not mention_option:
+        await page.keyboard.press("Escape")
+        add_log("SCHEDULER", "warn", "comments_locked: skipped ('Profiles and Pages you mention' option not found).")
+        return False
+
+    await mention_option.click()
+    await _human_delay(0.8, 1.5)
+
+    done_selectors = [
+        'div[role="dialog"] div[role="button"]:has-text("Done")',
+        'div[role="dialog"] div[role="button"]:has-text("Save")',
+        'div[role="dialog"] button:has-text("Done")',
+        'div[role="dialog"] button:has-text("Save")',
+    ]
+    done_btn = await _first_visible(page, done_selectors, timeout_ms=4000)
+    if not done_btn:
+        add_log("SCHEDULER", "warn", "comments_locked: skipped (Done/Save button not found).")
+        return False
+
+    await done_btn.click()
+    await _human_delay(1.5, 2.5)
+    add_log("SCHEDULER", "success", "comments_locked: set to 'Profiles and Pages you mention'.")
+    return True
+
+
 async def publish_reel_playwright(
     mp4_path: str,
     caption: str,
     first_comment_url: str,
     page_url: str,
-) -> str | None:
-    """Publish MP4 to Facebook Reels via persistent Playwright session and post first comment."""
+) -> dict:
+    """Publish MP4 to Facebook Reels via persistent Playwright session, then comment, pin, and lock."""
     from playwright.async_api import async_playwright
 
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    result = {
+        "reel_url": None,
+        "comment_posted": False,
+        "comment_pinned": False,
+        "comments_locked": False,
+    }
+    target_url = first_comment_url or SITE_BASE_URL
+
     async with async_playwright() as pw:
         context = await pw.chromium.launch_persistent_context(
             user_data_dir=str(SESSION_DIR),
@@ -168,7 +350,7 @@ async def publish_reel_playwright(
             try:
                 if await next_btn.is_visible(timeout=4000):
                     await next_btn.click()
-                    await asyncio.sleep(2.5)
+                    await _human_delay(2.0, 3.0)
             except Exception:
                 break
 
@@ -177,7 +359,7 @@ async def publish_reel_playwright(
         await caption_box.wait_for(state="visible", timeout=15000)
         await caption_box.click()
         await caption_box.fill(caption)
-        await asyncio.sleep(1.5)
+        await _human_delay(1.2, 2.0)
 
         # 5. Click Publish / Share
         publish_btn = page.locator(
@@ -187,29 +369,35 @@ async def publish_reel_playwright(
         await publish_btn.click()
         await asyncio.sleep(12)
 
-        # 6. Open Page Reels tab and post First Comment with destination link
-        reel_url = None
+        # 6. Open newly published Reel and run post-publish steps in exact order
         try:
             await page.goto(f"{page_url.rstrip('/')}/reels/", wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(4)
+            await _human_delay(3.5, 5.0)
             first_reel = page.locator('a[href*="/reel/"]').first
             if await first_reel.is_visible(timeout=8000):
                 href = await first_reel.get_attribute("href")
                 if href:
                     reel_url = href if href.startswith("http") else f"https://www.facebook.com{href}"
+                    result["reel_url"] = reel_url
                     await page.goto(reel_url, wait_until="domcontentloaded", timeout=30000)
-                    await asyncio.sleep(3)
-                    comment_box = page.locator('div[role="textbox"][contenteditable="true"]').first
-                    if await comment_box.is_visible(timeout=8000):
-                        await comment_box.click()
-                        await comment_box.type(f"🎬 Watch Full HD 👉 {first_comment_url}", delay=20)
-                        await comment_box.press("Enter")
-                        await asyncio.sleep(3)
-        except Exception:
-            pass
+                    await _human_delay(3.0, 4.5)
+
+                    # Step 1: Post First Comment
+                    result["comment_posted"] = await _post_first_comment(page, target_url)
+
+                    # Step 2: Pin the Comment (only if comment was posted)
+                    if result["comment_posted"]:
+                        result["comment_pinned"] = await _pin_first_comment(page, target_url)
+
+                    # Step 3: Lock Comments (Only Page Admin / Mentioned Profiles)
+                    result["comments_locked"] = await _lock_reel_comments(page)
+            else:
+                add_log("SCHEDULER", "warn", "Post-publish: newly published Reel link not found on /reels/ tab.")
+        except Exception as post_exc:
+            add_log("SCHEDULER", "warn", f"Post-publish automation partial error: {post_exc}")
 
         await context.close()
-        return reel_url
+        return result
 
 
 async def main():
@@ -250,27 +438,44 @@ async def main():
             return
 
         page_url = settings.get("fb_page_url") or "https://www.facebook.com/dekhbinaki"
-        reel_url = await publish_reel_playwright(
+        pub_result = await publish_reel_playwright(
             tmp_mp4.name,
             reel_meta["caption"],
             candidate["comment_url"],
             page_url,
         )
+        reel_url = pub_result.get("reel_url")
 
-        sb_fetch(
-            "fb_reels_history",
-            "POST",
-            {
-                "source_key": candidate["source_key"],
-                "image_url": candidate["image_url"],
-                "hook_text": reel_meta["hook_text"],
-                "caption": reel_meta["caption"],
-                "first_comment_url": candidate["comment_url"],
-                "fb_reel_url": reel_url,
-                "status": "published",
-            },
+        history_payload = {
+            "source_key": candidate["source_key"],
+            "image_url": candidate["image_url"],
+            "hook_text": reel_meta["hook_text"],
+            "caption": reel_meta["caption"],
+            "first_comment_url": candidate["comment_url"],
+            "fb_reel_url": reel_url,
+            "comment_posted": pub_result["comment_posted"],
+            "comment_pinned": pub_result["comment_pinned"],
+            "comments_locked": pub_result["comments_locked"],
+            "status": "published",
+        }
+        try:
+            sb_fetch("fb_reels_history", "POST", history_payload)
+        except urllib.error.HTTPError:
+            # Fallback if Supabase table hasn't been migrated with the 3 boolean columns yet
+            for col in ("comment_posted", "comment_pinned", "comments_locked"):
+                history_payload.pop(col, None)
+            sb_fetch("fb_reels_history", "POST", history_payload)
+
+        add_log(
+            "SCHEDULER",
+            "success",
+            (
+                f"FB Reel published: {reel_meta['hook_text']} -> {reel_url or page_url} "
+                f"(comment_posted={pub_result['comment_posted']}, "
+                f"comment_pinned={pub_result['comment_pinned']}, "
+                f"comments_locked={pub_result['comments_locked']})"
+            ),
         )
-        add_log("SCHEDULER", "success", f"FB Reel published: {reel_meta['hook_text']} -> {reel_url or page_url}")
     except Exception as exc:
         if not dry_run:
             try:

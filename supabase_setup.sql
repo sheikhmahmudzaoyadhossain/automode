@@ -158,10 +158,17 @@ create table if not exists public.fb_reels_history (
   caption text not null,
   first_comment_url text not null,
   fb_reel_url text,
+  comment_posted boolean not null default false,
+  comment_pinned boolean not null default false,
+  comments_locked boolean not null default false,
   status text not null default 'published' check (status in ('queued', 'published', 'failed')),
   error_message text,
   created_at timestamptz not null default now()
 );
+
+alter table public.fb_reels_history add column if not exists comment_posted boolean not null default false;
+alter table public.fb_reels_history add column if not exists comment_pinned boolean not null default false;
+alter table public.fb_reels_history add column if not exists comments_locked boolean not null default false;
 
 create index if not exists idx_automation_queue_created_at on public.automation_queue(created_at desc);
 create index if not exists idx_automation_logs_created_at on public.automation_logs(created_at desc);
