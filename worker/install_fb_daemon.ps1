@@ -1,5 +1,5 @@
 # Registers/updates and immediately starts the hidden Windows background daemon ("AutoMode-FB-Daemon")
-# using the exact Python interpreter with Playwright/Pillow/OpenCV installed, and verifies it is running.
+# using WMI Win32_Process.Create so it runs completely detached and survives shell exit.
 
 $TaskName = "AutoMode-FB-Daemon"
 $WorkDir = "C:\Users\SM ZAOYAD\.gemini\antigravity\scratch\automode"
@@ -32,9 +32,17 @@ WshShell.Run """$PythonwExe"" ""$DaemonScript""", 0, False
 "@
 Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
 
-# Launch immediately in background
-Start-Process -FilePath $PythonwExe -ArgumentList "`"$DaemonScript`"" -WorkingDirectory $WorkDir -WindowStyle Hidden
-Start-Sleep -Seconds 2
+# Launch detached via Win32_Process.Create so it is not tied to the current shell job object
+$CmdLine = "`"$PythonwExe`" `"$DaemonScript`""
+$ProcResult = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = $CmdLine
+    CurrentDirectory = $WorkDir
+}
+if ($ProcResult.ReturnValue -ne 0) {
+    throw "Win32_Process.Create failed with code $($ProcResult.ReturnValue)"
+}
+
+Start-Sleep -Seconds 3
 
 # Verify process is actively running
 $Running = Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%fb_daemon.py%'" -ErrorAction SilentlyContinue
