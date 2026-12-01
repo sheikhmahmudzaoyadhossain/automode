@@ -399,9 +399,8 @@ async def publish_reel_playwright(
     async with async_playwright() as pw:
         context = await pw.chromium.launch_persistent_context(
             user_data_dir=str(SESSION_DIR),
-            headless=False,
-            args=["--start-maximized"],
-            no_viewport=True,
+            headless=True,
+            viewport={"width": 1280, "height": 900},
         )
         page = context.pages[0] if context.pages else await context.new_page()
 

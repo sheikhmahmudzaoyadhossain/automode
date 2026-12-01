@@ -88,22 +88,23 @@ def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
     h, w = bgr.shape[:2]
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
-    # 1. Face exclusion mask so subject's face is never erased
+    # 1. Tightened face exclusion mask (eyes/nose/mouth center only — no upward forehead padding)
     face_mask = np.zeros((h, w), dtype=np.uint8)
     try:
         cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
         face_cascade = cv2.CascadeClassifier(cascade_path)
         faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
         for (fx, fy, fw, fh) in faces:
-            pad_x = int(fw * 0.20)
-            pad_y = int(fh * 0.20)
-            x1, y1 = max(0, fx - pad_x), max(0, fy - pad_y)
-            x2, y2 = min(w, fx + fw + pad_x), min(h, fy + fh + pad_y)
-            cv2.rectangle(face_mask, (x1, y1), (x2, y2), 255, -1)
+            x1 = max(0, fx + int(fw * 0.10))
+            y1 = max(0, fy + int(fh * 0.14))
+            x2 = min(w, fx + int(fw * 0.90))
+            y2 = min(h, fy + int(fh * 0.92))
+            if x2 > x1 and y2 > y1:
+                cv2.rectangle(face_mask, (x1, y1), (x2, y2), 255, -1)
     except Exception:
         pass
 
-    top_banner_end = int(h * 0.14)
+    top_banner_end = int(h * 0.24)
     bot_zone_start = int(h * 0.66)  # bottom 34%
     inpaint_mask = np.zeros((h, w), dtype=np.uint8)
 
@@ -120,33 +121,33 @@ def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
                     _, _, bw, bh = cv2.boundingRect(box)
                     if top_banner_end <= cy <= bot_zone_start:
                         center_text_area += bw * bh
-                    if cy < int(h * 0.25) or cy > int(h * 0.62):
+                    if cy < int(h * 0.28) or cy > int(h * 0.60):
                         cv2.fillPoly(inpaint_mask, [box], 255)
         except Exception:
             pass
 
-    center_area = max(1, w * (bot_zone_start - top_banner_end))
+    center_area = max(1, w * max(1, bot_zone_start - top_banner_end))
     if center_text_area / center_area > 0.35:
         return None
 
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    edges = cv2.Canny(gray, 90, 210)
+    edges = cv2.Canny(gray, 80, 200)
 
-    # 3. Top Banner Zone (top 14%): bright/high-contrast/neon text strokes (green, blue, white, yellow)
+    # 3. Top Text Zone (top 24%): bright/high-contrast/neon/outlined text strokes (2023, 26, ME IN 2026)
     top_zone = np.zeros((h, w), dtype=np.uint8)
     top_zone[:top_banner_end, :] = 255
-    top_sat = ((hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 130)).astype(np.uint8) * 255
-    top_bright = ((hsv[:, :, 1] < 60) & (hsv[:, :, 2] > 210)).astype(np.uint8) * 255
+    top_sat = ((hsv[:, :, 1] > 95) & (hsv[:, :, 2] > 120)).astype(np.uint8) * 255
+    top_bright = ((hsv[:, :, 1] < 70) & (hsv[:, :, 2] > 205)).astype(np.uint8) * 255
     top_edges = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3)))
     top_signal = cv2.bitwise_and(cv2.bitwise_or(cv2.bitwise_or(top_sat, top_bright), top_edges), top_zone)
-    top_closed = cv2.morphologyEx(top_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 7)))
+    top_closed = cv2.morphologyEx(top_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 9)))
     num_top, lbl_top, st_top, _ = cv2.connectedComponentsWithStats(top_closed, connectivity=8)
     for lbl in range(1, num_top):
         area = st_top[lbl, cv2.CC_STAT_AREA]
-        if area >= max(60, int(w * h * 0.0002)):
+        if area >= max(50, int(w * h * 0.00018)):
             inpaint_mask[lbl_top == lbl] = 255
 
-    # 4. Bottom Overlay Zone (bottom 34%): HSV saturation + Canny edges + morphological closing (Bangla text + 3D emojis)
+    # 4. Bottom Overlay Zone (bottom 34%): HSV saturation + Canny edges + morphological closing (Bangla text)
     bot_zone = np.zeros((h, w), dtype=np.uint8)
     bot_zone[bot_zone_start:, :] = 255
     bot_sat = ((hsv[:, :, 1] > 115) & (hsv[:, :, 2] > 130)).astype(np.uint8) * 255
@@ -154,7 +155,6 @@ def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
     bot_color = cv2.bitwise_or(bot_sat, bot_bright)
     bot_edge_dense = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5)))
     bot_combined = cv2.bitwise_and(cv2.bitwise_and(bot_color, bot_edge_dense), bot_zone)
-    # Also keep vivid emoji blobs even with smooth interiors
     bot_vivid = cv2.bitwise_and(((hsv[:, :, 1] > 155) & (hsv[:, :, 2] > 150)).astype(np.uint8) * 255, bot_zone)
     bot_signal = cv2.bitwise_or(bot_combined, bot_vivid)
     bot_closed = cv2.morphologyEx(bot_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (21, 11)))
@@ -167,13 +167,36 @@ def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
         if min_bot_blob <= area <= max_bot_blob:
             inpaint_mask[lbl_bot == lbl] = 255
 
+    # 5. Mid-Bottom Floating Emoji Zone (50%-95% height): compact saturated circular blobs (blue/yellow/orange)
+    emoji_zone = np.zeros((h, w), dtype=np.uint8)
+    emoji_zone[int(h * 0.50):int(h * 0.95), :] = 255
+    emoji_hsv = ((hsv[:, :, 1] > 115) & (hsv[:, :, 2] > 110)).astype(np.uint8) * 255
+    emoji_cand = cv2.bitwise_and(emoji_hsv, emoji_zone)
+    emoji_cand = cv2.bitwise_and(emoji_cand, cv2.bitwise_not(face_mask))
+    emoji_cand = cv2.morphologyEx(emoji_cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    contours, _ = cv2.findContours(emoji_cand, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_emoji_area = max(120, int(w * h * 0.0003))
+    max_emoji_area = int(w * h * 0.025)
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if not (min_emoji_area <= area <= max_emoji_area):
+            continue
+        perim = cv2.arcLength(cnt, True)
+        if perim <= 0:
+            continue
+        circularity = (4.0 * 3.14159265 * area) / (perim * perim)
+        _, _, cw, ch = cv2.boundingRect(cnt)
+        aspect = cw / max(1, ch)
+        if circularity >= 0.42 and 0.6 <= aspect <= 1.65:
+            cv2.drawContours(inpaint_mask, [cnt], -1, 255, -1)
+
     # Protect faces
     inpaint_mask = cv2.bitwise_and(inpaint_mask, cv2.bitwise_not(face_mask))
     if np.count_nonzero(inpaint_mask) == 0:
         return pil_img
 
-    # 5. Dilate combined mask (15px) so outlines & drop shadows are 100% covered
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    # 6. Dilate combined mask (16px) so outlines & drop shadows are 100% covered
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
     dilated_mask = cv2.dilate(inpaint_mask, kernel, iterations=1)
     dilated_mask = cv2.bitwise_and(dilated_mask, cv2.bitwise_not(face_mask))
 
@@ -339,9 +362,8 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
     async with async_playwright() as pw:
         context = await pw.chromium.launch_persistent_context(
             user_data_dir=str(SESSION_DIR),
-            headless=False,
-            args=["--start-maximized"],
-            no_viewport=True,
+            headless=True,
+            viewport={"width": 1280, "height": 900},
         )
         page = context.pages[0] if context.pages else await context.new_page()
 

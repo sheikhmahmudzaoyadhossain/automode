@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { callApi, supabase } from './lib/supabase';
 import type {
@@ -35,6 +35,7 @@ export function App() {
   const [fbCollectedPhotos, setFbCollectedPhotos] = useState<FbCollectedPhoto[]>([]);
 
   const [running, setRunning] = useState(false);
+  const autoUploadCooldownRef = useRef<number>(0);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [toast, setToast] = useState<{
     message: string;
@@ -112,6 +113,17 @@ export function App() {
     }, 8000);
     return () => clearInterval(timer);
   }, [session, refreshAll]);
+
+  // Auto-Uploader watcher: whenever auto_upload is ON and QUEUED (pending) items exist, upload them automatically
+  useEffect(() => {
+    if (!session || !settings?.auto_upload || running) return;
+    const hasQueued = queue.some((q) => q.upload_status === 'pending');
+    if (!hasQueued) return;
+    const now = Date.now();
+    if (now - autoUploadCooldownRef.current < 15_000) return;
+    autoUploadCooldownRef.current = now;
+    void handleRunStage('upload', settings);
+  }, [session, settings, queue, running]);
 
   const handleToggleAutoMode = async () => {
     if (!settings) return;
@@ -253,8 +265,8 @@ export function App() {
           hasMoreUploads = true;
         }
       }
-      if ((stage === 'scrape' || stage === 'all') && activeSettings?.auto_telegram) {
-        if ((res.summary?.remaining_telegram_pending ?? 0) > 0) {
+      if ((stage === 'scrape' || stage === 'all' || stage === 'upload') && activeSettings?.auto_telegram) {
+        if ((res.summary?.remaining_telegram_pending ?? 0) > 0 || totalUploaded > 0) {
           hasMoreTelegram = true;
         }
       }

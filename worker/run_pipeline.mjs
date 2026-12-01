@@ -439,35 +439,40 @@ async function main() {
     return;
   }
 
+  const autoUploadEnabled = Boolean(settings.auto_upload ?? settings.auto_uploader_enabled);
+
+  let skipScrape = false;
   if (!IS_MANUAL_DISPATCH && settings.last_auto_scan_at) {
     const lastMs = new Date(settings.last_auto_scan_at).getTime();
     if (!Number.isNaN(lastMs)) {
       const elapsedMinutes = (Date.now() - lastMs) / 60000;
       if (elapsedMinutes < scanInterval - 2) {
+        skipScrape = true;
         console.log(
-          `[SCHEDULER] Skipping scan: ${elapsedMinutes.toFixed(1)}/${scanInterval} min elapsed since last_auto_scan_at.`
+          `[SCHEDULER] Skipping scrape (${elapsedMinutes.toFixed(1)}/${scanInterval} min elapsed); checking pending uploads...`
         );
-        return;
       }
     }
   }
 
   const triggerLabel = IS_MANUAL_DISPATCH ? 'Manual' : `Auto (${scanInterval}-min)`;
-  await addLog('SCHEDULER', 'info', `Running ${scanInterval}-min auto-scan pipeline (${triggerLabel})...`);
+  if (!skipScrape) {
+    await addLog('SCHEDULER', 'info', `Running ${scanInterval}-min auto-scan pipeline (${triggerLabel})...`);
 
-  await sbFetch('automation_settings?id=eq.1', {
-    method: 'PATCH',
-    body: JSON.stringify({ last_auto_scan_at: new Date().toISOString() }),
-  });
+    await sbFetch('automation_settings?id=eq.1', {
+      method: 'PATCH',
+      body: JSON.stringify({ last_auto_scan_at: new Date().toISOString() }),
+    });
 
-  if (settings.auto_scrape) {
-    const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
-    for (const src of sources) {
-      await scrapeSource(src, settings.skip_duplicates, triggerLabel, settings);
+    if (settings.auto_scrape) {
+      const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
+      for (const src of sources) {
+        await scrapeSource(src, settings.skip_duplicates, triggerLabel, settings);
+      }
     }
   }
 
-  if (settings.auto_upload) {
+  if (autoUploadEnabled) {
     const pendingUploads = await sbFetch('automation_queue?upload_status=eq.pending&order=created_at.asc');
     for (const item of pendingUploads) {
       await uploadItem(item, settings);
@@ -499,7 +504,9 @@ async function main() {
     }
   }
 
-  await addLog('SCHEDULER', 'success', '30-min auto-scan pipeline complete.');
+  if (!skipScrape) {
+    await addLog('SCHEDULER', 'success', `${scanInterval}-min auto-scan pipeline complete.`);
+  }
 }
 
 main().catch((err) => {
