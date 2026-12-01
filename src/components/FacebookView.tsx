@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Clock, ExternalLink, Film, ImagePlus, Images, Save, Share2, Trash2 } from 'lucide-react';
+import { Clock, ExternalLink, Film, ImagePlus, Images, RefreshCw, Save, Share2, Trash2 } from 'lucide-react';
 import type { AutomationSettings, FbCollectedPhoto, FbReelHistoryItem } from '../types/automation';
 
 interface FacebookViewProps {
@@ -196,18 +196,23 @@ export function FacebookView({
           />
           <button
             type="submit"
-            disabled={scraping}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+            disabled={scraping || Boolean(settings?.fb_photo_scrape_url?.trim())}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60"
           >
-            <ImagePlus className="h-3.5 w-3.5" />
-            {scraping ? 'Queuing...' : 'Collect & Clean Photos'}
+            {scraping || settings?.fb_photo_scrape_url?.trim() ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ImagePlus className="h-3.5 w-3.5" />
+            )}
+            {scraping || settings?.fb_photo_scrape_url?.trim()
+              ? 'Collecting & Cleaning...'
+              : 'Collect & Clean Photos'}
           </button>
         </div>
 
         {settings?.fb_photo_scrape_url && (
           <p className="text-[11px] text-cyan-300">
-            Queued: <code className="text-slate-200">{settings.fb_photo_scrape_url}</code> — run{' '}
-            <code className="text-slate-200">python worker/fb_page_photo_scraper.py</code> to execute.
+            Active job: <code className="text-slate-200">{settings.fb_photo_scrape_url}</code> — background listener is collecting Reels &amp; post photos and uploading to R2...
           </p>
         )}
       </form>

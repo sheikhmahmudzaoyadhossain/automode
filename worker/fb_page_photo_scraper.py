@@ -137,23 +137,50 @@ def upload_bytes_to_r2(settings: dict, r2_key: str, payload: bytes, content_type
     return f"{public_url}/{clean_key}"
 
 
-def _build_photos_url(page_url: str) -> str:
+def _build_base_page_url(page_url: str) -> str:
     clean = page_url.strip().rstrip("/")
-    if "/photos" in clean or "sk=photos" in clean:
+    for suffix in ("/photos", "/reels", "/videos"):
+        if clean.endswith(suffix):
+            clean = clean[: -len(suffix)]
+    return clean
+
+
+def _build_reels_url(page_url: str) -> str:
+    clean = _build_base_page_url(page_url)
+    if "sk=reels_tab" in clean:
         return clean
     if "profile.php?id=" in clean:
-        sep = "&" if "?" in clean else "?"
-        return f"{clean}{sep}sk=photos"
-    return f"{clean}/photos"
+        base, _, qs = clean.partition("?")
+        params = [p for p in qs.split("&") if p and not p.startswith("sk=")]
+        params.append("sk=reels_tab")
+        return f"{base}?{'&'.join(params)}"
+    return f"{clean}/reels/"
 
 
-async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[str]:
-    """Visit FB Page /photos with Playwright fb_session and return candidate scontent image URLs."""
+def _crop_reel_thumbnail(img: Image.Image) -> Image.Image:
+    """Trim top (~15%) and bottom (~18%) text-overlay margins on vertical Reel thumbnails."""
+    w, h = img.size
+    top = int(h * 0.15)
+    bottom = int(h * 0.82)
+    left = int(w * 0.03)
+    right = int(w * 0.97)
+    if (right - left) < 160 or (bottom - top) < 160:
+        return smart_crop_clean_subject(img)
+    cropped = img.crop((left, top, right, bottom))
+    return smart_crop_clean_subject(cropped)
+
+
+async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[dict]:
+    """
+    Visit FB Page Reels tab first, then regular feed posts (excluding profile/cover photos).
+    Returns list of {url, is_reel_thumb}.
+    """
     from playwright.async_api import async_playwright
 
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
-    photos_url = _build_photos_url(page_url)
-    collected: list[str] = []
+    reels_url = _build_reels_url(page_url)
+    base_url = _build_base_page_url(page_url)
+    collected: list[dict] = []
     seen_paths: set[str] = set()
 
     async with async_playwright() as pw:
@@ -164,7 +191,9 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[st
             no_viewport=True,
         )
         page = context.pages[0] if context.pages else await context.new_page()
-        await page.goto(photos_url, wait_until="domcontentloaded", timeout=45000)
+
+        # Stage 1: Reels Tab (primary)
+        await page.goto(reels_url, wait_until="domcontentloaded", timeout=45000)
         await asyncio.sleep(4)
 
         if "login" in page.url.lower():
@@ -175,14 +204,20 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[st
             imgs = await page.evaluate(
                 """() => {
                     const out = [];
-                    for (const img of document.querySelectorAll('img')) {
-                        const src = img.currentSrc || img.src || '';
-                        if (!src.includes('scontent')) continue;
-                        if (src.includes('emoji') || src.includes('static.xx')) continue;
-                        const w = img.naturalWidth || img.width || 0;
-                        const h = img.naturalHeight || img.height || 0;
-                        if (w >= 260 && h >= 260) {
-                            out.push(src);
+                    const links = document.querySelectorAll('a[href*="/reel/"]');
+                    for (const link of links) {
+                        if (link.closest('[data-pagelet*="ProfileCover" i], [data-pagelet*="ProfilePhoto" i]')) continue;
+                        for (const img of link.querySelectorAll('img')) {
+                            const src = img.currentSrc || img.src || '';
+                            const alt = (img.alt || '').toLowerCase();
+                            if (!src.includes('scontent')) continue;
+                            if (src.includes('emoji') || src.includes('static.xx')) continue;
+                            if (alt.includes('profile picture') || alt.includes('cover photo')) continue;
+                            const w = img.naturalWidth || img.width || 0;
+                            const h = img.naturalHeight || img.height || 0;
+                            if (w >= 180 && h >= 220) {
+                                out.push(src);
+                            }
                         }
                     }
                     return out;
@@ -193,14 +228,65 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[st
                 if base_key in seen_paths:
                     continue
                 seen_paths.add(base_key)
-                collected.append(src)
+                collected.append({"url": src, "is_reel_thumb": True})
                 if len(collected) >= limit * 2:
                     break
-
             if len(collected) >= limit * 2:
                 break
             await page.evaluate("window.scrollBy(0, 1400)")
-            await asyncio.sleep(2.2)
+            await asyncio.sleep(2.0)
+
+        # Stage 2: Regular Feed Posts (secondary if Reels didn't fill the batch)
+        if len(collected) < limit:
+            await page.goto(base_url, wait_until="domcontentloaded", timeout=45000)
+            await asyncio.sleep(4)
+            for _ in range(6):
+                imgs = await page.evaluate(
+                    """() => {
+                        const out = [];
+                        const articles = document.querySelectorAll('div[role="article"]');
+                        for (const art of articles) {
+                            const headerText = (art.innerText || '').slice(0, 220).toLowerCase();
+                            if (
+                                headerText.includes('updated his profile picture') ||
+                                headerText.includes('updated her profile picture') ||
+                                headerText.includes('updated their profile picture') ||
+                                headerText.includes('updated its cover photo') ||
+                                headerText.includes('updated their cover photo') ||
+                                headerText.includes('updated his cover photo') ||
+                                headerText.includes('updated her cover photo')
+                            ) {
+                                continue;
+                            }
+                            for (const img of art.querySelectorAll('a[href*="/photo"] img')) {
+                                if (img.closest('[data-pagelet*="ProfileCover" i], [data-pagelet*="ProfilePhoto" i]')) continue;
+                                const src = img.currentSrc || img.src || '';
+                                const alt = (img.alt || '').toLowerCase();
+                                if (!src.includes('scontent')) continue;
+                                if (src.includes('emoji') || src.includes('static.xx')) continue;
+                                if (alt.includes('profile picture') || alt.includes('cover photo')) continue;
+                                const w = img.naturalWidth || img.width || 0;
+                                const h = img.naturalHeight || img.height || 0;
+                                if (w >= 260 && h >= 260) {
+                                    out.push(src);
+                                }
+                            }
+                        }
+                        return out;
+                    }"""
+                )
+                for src in imgs:
+                    base_key = src.split("?")[0]
+                    if base_key in seen_paths:
+                        continue
+                    seen_paths.add(base_key)
+                    collected.append({"url": src, "is_reel_thumb": False})
+                    if len(collected) >= limit * 2:
+                        break
+                if len(collected) >= limit * 2:
+                    break
+                await page.evaluate("window.scrollBy(0, 1400)")
+                await asyncio.sleep(2.0)
 
         await context.close()
     return collected
@@ -215,13 +301,15 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
     existing_rows = sb_fetch("fb_collected_photos?select=source_hash") or []
     existing_hashes = {r["source_hash"] for r in existing_rows}
 
-    add_log("info", f"Scanning Facebook Page photos: {page_url}")
-    raw_urls = await scrape_facebook_page_photos(page_url, limit=limit)
+    add_log("info", f"Collecting Reels & post photos from: {page_url}")
+    candidates = await scrape_facebook_page_photos(page_url, limit=limit)
     uploaded_count = 0
 
-    for img_url in raw_urls:
+    for item in candidates:
         if uploaded_count >= limit:
             break
+        img_url = item["url"]
+        is_reel_thumb = item["is_reel_thumb"]
         stable_path = img_url.split("?")[0]
         source_hash = hashlib.sha256(stable_path.encode("utf-8")).hexdigest()[:24]
         if source_hash in existing_hashes:
@@ -235,9 +323,10 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
                 continue
 
             with Image.open(io.BytesIO(raw_bytes)) as im:
-                if im.width < 240 or im.height < 240:
+                if im.width < 180 or im.height < 180:
                     continue
-                cleaned = smart_crop_clean_subject(im.convert("RGB"))
+                rgb = im.convert("RGB")
+                cleaned = _crop_reel_thumbnail(rgb) if is_reel_thumb else smart_crop_clean_subject(rgb)
                 enhanced = enhance_to_hd(cleaned, min_width=1080)
 
                 buf = io.BytesIO()
