@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Clock, Play, RefreshCw } from 'lucide-react';
 import type { NavTab } from '../types/automation';
 
@@ -11,6 +11,7 @@ interface TopBarProps {
   running: boolean;
   onToggleAutoMode: () => void;
   onRunNow: () => void;
+  onAutoScanTrigger: () => void;
 }
 
 const TAB_TITLES: Record<NavTab, string> = {
@@ -55,19 +56,41 @@ export function TopBar({
   running,
   onToggleAutoMode,
   onRunNow,
+  onAutoScanTrigger,
 }: TopBarProps) {
   const [secondsLeft, setSecondsLeft] = useState<number | null>(() =>
     computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes)
   );
+  const triggeredForCycleRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
+    if (!masterAutoMode) {
+      triggeredForCycleRef.current = null;
+    }
+  }, [masterAutoMode, lastAutoScanAt]);
+
+  useEffect(() => {
+    const checkAndTick = () => {
+      const rem = computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes);
+      setSecondsLeft(rem);
+      if (
+        masterAutoMode &&
+        lastAutoScanAt &&
+        rem !== null &&
+        rem <= 0 &&
+        !running &&
+        triggeredForCycleRef.current !== lastAutoScanAt
+      ) {
+        triggeredForCycleRef.current = lastAutoScanAt;
+        onAutoScanTrigger();
+      }
+    };
+
+    checkAndTick();
     if (!masterAutoMode || !lastAutoScanAt) return;
-    const timer = setInterval(() => {
-      setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
-    }, 1000);
+    const timer = setInterval(checkAndTick, 1000);
     return () => clearInterval(timer);
-  }, [masterAutoMode, scanIntervalMinutes, lastAutoScanAt]);
+  }, [masterAutoMode, scanIntervalMinutes, lastAutoScanAt, running, onAutoScanTrigger]);
 
   return (
     <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800/80 bg-[#0b1120]/90 px-6 backdrop-blur">
@@ -82,7 +105,9 @@ export function TopBar({
           <Clock className="h-3.5 w-3.5 text-emerald-400" />
           <span>
             {masterAutoMode
-              ? secondsLeft !== null
+              ? running
+                ? `${scanIntervalMinutes}-Min Auto-Scan Active (Scanning...)`
+                : secondsLeft !== null
                 ? `${scanIntervalMinutes}-Min Auto-Scan Active (${formatCountdown(secondsLeft)})`
                 : `${scanIntervalMinutes}-Min Auto-Scan Active (Syncing...)`
               : 'Auto-Scan Paused'}

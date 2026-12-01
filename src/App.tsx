@@ -206,9 +206,6 @@ export function App() {
         '/api/run-pipeline',
         { stage }
       );
-      if (stage === 'scrape' || stage === 'all') {
-        localStorage.setItem('automode_last_auto_scan_at', new Date().toISOString());
-      }
       await refreshAll();
 
       let totalInserted = res.summary?.inserted ?? 0;
@@ -303,6 +300,22 @@ export function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
+      if (stage === 'scrape' || stage === 'all') {
+        const finishedAt = new Date().toISOString();
+        localStorage.setItem('automode_last_auto_scan_at', finishedAt);
+        setSettings((prev) => (prev ? { ...prev, last_auto_scan_at: finishedAt } : prev));
+        try {
+          const { error: scanTsErr } = await supabase
+            .from('automation_settings')
+            .update({ last_auto_scan_at: finishedAt })
+            .eq('id', activeSettings?.id ?? 1);
+          if (scanTsErr) {
+            console.error('Failed to update last_auto_scan_at:', scanTsErr.message);
+          }
+        } catch (tsErr) {
+          console.error('Failed to persist last_auto_scan_at:', tsErr);
+        }
+      }
       setRunning(false);
     }
   };
@@ -450,6 +463,9 @@ export function App() {
           running={running}
           onToggleAutoMode={handleToggleAutoMode}
           onRunNow={() => handleRunStage('all')}
+          onAutoScanTrigger={() => {
+            if (!running) void handleRunStage('all');
+          }}
         />
 
         <main className="flex-1 overflow-y-auto p-6">
