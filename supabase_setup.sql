@@ -166,6 +166,14 @@ create table if not exists public.fb_reels_history (
   created_at timestamptz not null default now()
 );
 
+-- 7. short_links (Smart Safe-Bridge URL shortener)
+create table if not exists public.short_links (
+  code text primary key,
+  target_url text not null,
+  clicks integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
 alter table public.fb_reels_history add column if not exists comment_posted boolean not null default false;
 alter table public.fb_reels_history add column if not exists comment_pinned boolean not null default false;
 alter table public.fb_reels_history add column if not exists comments_locked boolean not null default false;
@@ -180,6 +188,7 @@ alter table public.automation_settings enable row level security;
 alter table public.automation_logs enable row level security;
 alter table public.scraped_history enable row level security;
 alter table public.fb_reels_history enable row level security;
+alter table public.short_links enable row level security;
 
 drop policy if exists "Authenticated full access sources" on public.automation_sources;
 create policy "Authenticated full access sources"
@@ -204,6 +213,14 @@ create policy "Authenticated full access history"
 drop policy if exists "Authenticated full access fb_reels" on public.fb_reels_history;
 create policy "Authenticated full access fb_reels"
   on public.fb_reels_history for all to authenticated using (true) with check (true);
+
+drop policy if exists "Authenticated full access short_links" on public.short_links;
+create policy "Authenticated full access short_links"
+  on public.short_links for all to authenticated using (true) with check (true);
+
+drop policy if exists "Public read short_links" on public.short_links;
+create policy "Public read short_links"
+  on public.short_links for select to anon using (true);
 
 -- Seed default source
 insert into public.automation_sources (name, url, source_type, auto_scan, scan_interval_minutes, status)

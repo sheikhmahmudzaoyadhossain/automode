@@ -19,9 +19,12 @@ import asyncio
 import json
 import os
 import random
+import secrets
+import string
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -39,7 +42,7 @@ def load_env() -> dict[str, str]:
             if "=" in line and not line.strip().startswith("#"):
                 k, v = line.split("=", 1)
                 env[k.strip()] = v.strip()
-    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SITE_BASE_URL"):
+    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SITE_BASE_URL", "BRIDGE_BASE_URL"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env
@@ -49,6 +52,7 @@ ENV = load_env()
 SUPABASE_URL = ENV.get("SUPABASE_URL", "").rstrip("/")
 SERVICE_KEY = ENV.get("SUPABASE_SERVICE_ROLE_KEY", "")
 SITE_BASE_URL = ENV.get("SITE_BASE_URL", "https://dekhbi-naki.pages.dev").rstrip("/")
+BRIDGE_BASE_URL = ENV.get("BRIDGE_BASE_URL", "https://automode-7be.pages.dev").rstrip("/")
 
 
 def sb_fetch(path: str, method: str = "GET", body: dict | list | None = None):
@@ -77,6 +81,39 @@ def add_log(stage: str, level: str, message: str):
         sb_fetch("automation_logs", "POST", {"stage": stage, "level": level, "message": message})
     except Exception:
         pass
+
+
+def create_safe_short_link(target_url: str, bridge_base_url: str = BRIDGE_BASE_URL) -> str:
+    """Create a Safe-Bridge /go/<code> link in Supabase and optionally wrap with is.gd."""
+    alphabet = string.ascii_letters + string.digits
+    code = None
+    for _ in range(4):
+        candidate_code = "".join(secrets.choice(alphabet) for _ in range(6))
+        try:
+            sb_fetch("short_links", "POST", {"code": candidate_code, "target_url": target_url})
+            code = candidate_code
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                continue
+            raise
+
+    if not code:
+        raise RuntimeError("Failed to generate a unique short_links code.")
+
+    bridge_url = f"{bridge_base_url.rstrip('/')}/go/{code}"
+    try:
+        api_url = f"https://is.gd/create.php?format=simple&url={urllib.parse.quote(bridge_url, safe='')}"
+        req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            shortened = resp.read().decode("utf-8").strip()
+            if shortened.startswith("https://is.gd/") or shortened.startswith("http://is.gd/"):
+                add_log("SCHEDULER", "info", f"Shortened bridge link: {bridge_url} -> {shortened}")
+                return shortened
+    except Exception as exc:
+        add_log("SCHEDULER", "warn", f"is.gd wrap skipped (using bridge URL): {exc}")
+
+    return bridge_url
 
 
 def _find_unposted_safe_photo(posted_keys: set[str]) -> dict | None:
@@ -449,10 +486,12 @@ async def main():
             return
 
         page_url = settings.get("fb_page_url") or "https://www.facebook.com/dekhbinaki"
+        bridge_domain = (settings.get("bridge_base_url") or BRIDGE_BASE_URL).strip().rstrip("/")
+        short_comment_url = create_safe_short_link(candidate["comment_url"], bridge_domain)
         pub_result = await publish_reel_playwright(
             tmp_mp4.name,
             reel_meta["caption"],
-            candidate["comment_url"],
+            short_comment_url,
             page_url,
         )
         reel_url = pub_result.get("reel_url")
@@ -462,7 +501,7 @@ async def main():
             "image_url": candidate["image_url"],
             "hook_text": reel_meta["hook_text"],
             "caption": reel_meta["caption"],
-            "first_comment_url": candidate["comment_url"],
+            "first_comment_url": short_comment_url,
             "fb_reel_url": reel_url,
             "comment_posted": pub_result["comment_posted"],
             "comment_pinned": pub_result["comment_pinned"],
