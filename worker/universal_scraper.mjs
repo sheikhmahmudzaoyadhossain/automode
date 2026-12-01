@@ -59,7 +59,7 @@ function isBadImage(url) {
   const lower = url.toLowerCase();
   if (lower.startsWith('data:') || lower.endsWith('.svg')) return true;
   if (isAdUrl(lower)) return true;
-  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading|clean-frames|clean-thumbnails|_frame\d+\.|_clean\d+\./i.test(lower);
+  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading|clean-frames|clean-thumbnails|video-search-samples|_frame\d+\.|_clean\d+\./i.test(lower);
 }
 
 function resolveUrl(raw, base) {
@@ -82,6 +82,45 @@ function decodeHtmlEntities(str) {
     .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function cleanScrapedTitle(rawTitle, sourceUrl = '', sourceName = '') {
+  let title = decodeHtmlEntities(rawTitle || '');
+  if (!title) return 'Untitled';
+
+  title = title.replace(
+    /\s*[-–—|•»:]\s*(?:Watch\s*(?:&|and)?\s*Download|Watch\s+Online|Free\s+Download|Download\s+Now|Free\s+Porn|Full\s+Video|HD\s+Video)\b.*$/i,
+    ''
+  );
+
+  const brandTokens = [];
+  if (sourceUrl) {
+    try {
+      const host = new URL(sourceUrl).hostname.replace(/^www\./i, '');
+      const mainPart = host.split('.')[0];
+      if (mainPart && mainPart.length >= 3) brandTokens.push(mainPart);
+    } catch {
+      // Ignore
+    }
+  }
+  if (sourceName && sourceName.trim().length >= 3) {
+    brandTokens.push(sourceName.trim());
+  }
+
+  for (const token of brandTokens) {
+    const re = new RegExp(
+      `\\s*[-–—|•»:]\\s*[^-–—|•»:\\n]{0,60}\\b${escapeRegExp(token)}\\b[^-–—|•»:\\n]{0,30}$`,
+      'i'
+    );
+    title = title.replace(re, '');
+  }
+
+  title = title.replace(/[\s\-–—|•»:]+$/g, '').trim();
+  return title || decodeHtmlEntities(rawTitle) || 'Untitled';
 }
 
 function isolateMainContent(html) {
@@ -152,11 +191,21 @@ export function extractImagesFromFragment(html, baseUrl, excludeThumb = '') {
   return Array.from(found);
 }
 
-export function extractPostMedia(postHtml, postUrl, fallbackTitle = '', fallbackThumb = '') {
+export function extractPostMedia(
+  postHtml,
+  postUrl,
+  fallbackTitle = '',
+  fallbackThumb = '',
+  preferFallbackTitle = false
+) {
   const ogTitle = postHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
   const h1Title = postHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '');
   const docTitle = postHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
-  const title = decodeHtmlEntities(ogTitle || h1Title || docTitle || fallbackTitle || 'Untitled');
+  const chosenRaw =
+    preferFallbackTitle && fallbackTitle.trim()
+      ? fallbackTitle
+      : h1Title?.trim() || ogTitle || docTitle || fallbackTitle || 'Untitled';
+  const title = cleanScrapedTitle(chosenRaw, postUrl);
 
   const ogImg = postHtml.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1];
   const twImg = postHtml.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)?.[1];
@@ -230,7 +279,13 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
     }
     for (const item of toVisit) {
       if (item.contentHtml) {
-        const inlineMedia = extractPostMedia(item.contentHtml, item.url, item.title, item.thumb);
+        const inlineMedia = extractPostMedia(
+          item.contentHtml,
+          item.url,
+          item.title,
+          item.thumb,
+          Boolean(item.preferTitle)
+        );
         if (inlineMedia && inlineMedia.video_parts.some((p) => !isImageUrl(p))) {
           candidates.push(inlineMedia);
           continue;
@@ -240,7 +295,13 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
         const pRes = await fetch(item.url, { headers: { ...BROWSER_HEADERS, Referer: origin } });
         if (!pRes.ok) continue;
         const pHtml = await pRes.text();
-        const extracted = extractPostMedia(pHtml, item.url, item.title, item.thumb);
+        const extracted = extractPostMedia(
+          pHtml,
+          item.url,
+          item.title,
+          item.thumb,
+          Boolean(item.preferTitle)
+        );
         if (extracted) candidates.push(extracted);
       } catch {
         // Skip unreachable post
@@ -265,6 +326,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
               title: p.title?.rendered,
               thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
               contentHtml: p.content?.rendered,
+              preferTitle: true,
             }));
           return await visitPostUrls(items, 'wordpress-api');
         }

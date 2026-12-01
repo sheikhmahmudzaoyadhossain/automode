@@ -66,7 +66,7 @@ function isBadImage(url: string): boolean {
   const lower = url.toLowerCase();
   if (lower.startsWith('data:') || lower.endsWith('.svg')) return true;
   if (isAdUrl(lower)) return true;
-  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading|clean-frames|clean-thumbnails|_frame\d+\.|_clean\d+\./i.test(
+  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading|clean-frames|clean-thumbnails|video-search-samples|_frame\d+\.|_clean\d+\./i.test(
     lower
   );
 }
@@ -91,6 +91,51 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function cleanScrapedTitle(
+  rawTitle: string,
+  sourceUrl = '',
+  sourceName = ''
+): string {
+  let title = decodeHtmlEntities(rawTitle || '');
+  if (!title) return 'Untitled';
+
+  // 1. Strip generic trailing SEO suffixes
+  title = title.replace(
+    /\s*[-–—|•»:]\s*(?:Watch\s*(?:&|and)?\s*Download|Watch\s+Online|Free\s+Download|Download\s+Now|Free\s+Porn|Full\s+Video|HD\s+Video)\b.*$/i,
+    ''
+  );
+
+  // 2. Strip trailing separator + site brand/domain token
+  const brandTokens: string[] = [];
+  if (sourceUrl) {
+    try {
+      const host = new URL(sourceUrl).hostname.replace(/^www\./i, '');
+      const mainPart = host.split('.')[0];
+      if (mainPart && mainPart.length >= 3) brandTokens.push(mainPart);
+    } catch {
+      // Ignore invalid URL
+    }
+  }
+  if (sourceName && sourceName.trim().length >= 3) {
+    brandTokens.push(sourceName.trim());
+  }
+
+  for (const token of brandTokens) {
+    const re = new RegExp(
+      `\\s*[-–—|•»:]\\s*[^-–—|•»:\\n]{0,60}\\b${escapeRegExp(token)}\\b[^-–—|•»:\\n]{0,30}$`,
+      'i'
+    );
+    title = title.replace(re, '');
+  }
+
+  title = title.replace(/[\s\-–—|•»:]+$/g, '').trim();
+  return title || decodeHtmlEntities(rawTitle) || 'Untitled';
 }
 
 function isolateMainContent(html: string): string {
@@ -189,14 +234,19 @@ export function extractPostMedia(
   postHtml: string,
   postUrl: string,
   fallbackTitle = '',
-  fallbackThumb = ''
+  fallbackThumb = '',
+  preferFallbackTitle = false
 ): ScrapedPostCandidate | null {
   const ogTitle = postHtml.match(
     /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i
   )?.[1];
   const h1Title = postHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '');
   const docTitle = postHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
-  const title = decodeHtmlEntities(ogTitle || h1Title || docTitle || fallbackTitle || 'Untitled');
+  const chosenRaw =
+    preferFallbackTitle && fallbackTitle.trim()
+      ? fallbackTitle
+      : h1Title?.trim() || ogTitle || docTitle || fallbackTitle || 'Untitled';
+  const title = cleanScrapedTitle(chosenRaw, postUrl);
 
   const ogImg = postHtml.match(
     /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i
@@ -353,7 +403,13 @@ export async function scrapeUniversalSource(
 
   // Helper to visit new post URLs and extract deep media (with optional inline content fast-path)
   const visitPostUrls = async (
-    items: Array<{ url: string; title?: string; thumb?: string; contentHtml?: string }>,
+    items: Array<{
+      url: string;
+      title?: string;
+      thumb?: string;
+      contentHtml?: string;
+      preferTitle?: boolean;
+    }>,
     strategy: string
   ) => {
     const candidates: ScrapedPostCandidate[] = [];
@@ -377,7 +433,8 @@ export async function scrapeUniversalSource(
           item.contentHtml,
           item.url,
           item.title,
-          item.thumb
+          item.thumb,
+          Boolean(item.preferTitle)
         );
         if (inlineMedia && inlineMedia.video_parts.some((p) => !isImageUrl(p))) {
           candidates.push(inlineMedia);
@@ -397,7 +454,13 @@ export async function scrapeUniversalSource(
         });
         if (!pRes.ok) continue;
         const pHtml = await pRes.text();
-        const extracted = extractPostMedia(pHtml, item.url, item.title, item.thumb);
+        const extracted = extractPostMedia(
+          pHtml,
+          item.url,
+          item.title,
+          item.thumb,
+          Boolean(item.preferTitle)
+        );
         if (extracted) {
           candidates.push(extracted);
         }
@@ -440,6 +503,7 @@ export async function scrapeUniversalSource(
               title: p.title?.rendered,
               thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
               contentHtml: p.content?.rendered,
+              preferTitle: true,
             }));
           return await visitPostUrls(items, 'wordpress-api');
         }

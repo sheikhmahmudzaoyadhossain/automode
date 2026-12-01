@@ -4,7 +4,7 @@
  */
 import { AwsClient } from 'aws4fetch';
 import { webcrypto } from 'node:crypto';
-import { isImageUrl, scrapeUniversalSource } from './universal_scraper.mjs';
+import { cleanScrapedTitle, isImageUrl, scrapeUniversalSource } from './universal_scraper.mjs';
 
 const subtleCrypto = globalThis.crypto?.subtle || webcrypto.subtle;
 
@@ -248,7 +248,7 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
       toInsert.push({
         source_id: source.id,
         source_post_url: item.source_post_url,
-        title: item.title,
+        title: cleanScrapedTitle(item.title, item.source_post_url, source.name),
         thumbnail_url: finalThumb,
         r2_key: r2Key,
         video_parts: finalParts,
@@ -293,11 +293,12 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
 async function uploadItem(item, settings) {
   const destSiteBase = (settings.dest_site_url || SITE_BASE_URL).trim().replace(/\/+$/, '');
   try {
-    const slug = `${slugify(item.title) || 'video'}-${Math.random().toString(36).substring(2, 7)}`;
+    const cleanTitle = cleanScrapedTitle(item.title, item.source_post_url);
+    const slug = `${slugify(cleanTitle) || 'video'}-${Math.random().toString(36).substring(2, 7)}`;
     const [created] = await destSbFetch(settings, 'videos', {
       method: 'POST',
       body: JSON.stringify({
-        title: item.title || 'Official Collection',
+        title: cleanTitle || 'Official Collection',
         slug,
         thumbnail_url: item.thumbnail_url,
         category: 'New Collasion',

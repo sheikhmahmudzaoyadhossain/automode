@@ -1,5 +1,6 @@
 import { isR2Configured, mirrorUrlToR2, type R2Config } from './_r2';
 import {
+  cleanScrapedTitle,
   isImageUrl,
   scrapeUniversalSource,
   type SubrequestCounter,
@@ -358,7 +359,7 @@ export async function scrapeSource(
       toInsert.push({
         source_id: source.id,
         source_post_url: item.source_post_url,
-        title: item.title,
+        title: cleanScrapedTitle(item.title, item.source_post_url, source.name),
         thumbnail_url: finalThumb,
         r2_key: r2Key,
         video_parts: finalParts,
@@ -421,13 +422,14 @@ export async function uploadQueueItem(
   const destSiteBase = (settings.dest_site_url || siteBaseUrl).trim().replace(/\/+$/, '');
 
   try {
-    const baseSlug = slugify(item.title) || 'video';
+    const cleanTitle = cleanScrapedTitle(item.title, item.source_post_url);
+    const baseSlug = slugify(cleanTitle) || 'video';
     const slug = `${baseSlug}-${Math.random().toString(36).substring(2, 7)}`;
 
     const [createdVideo] = await destSbFetch<Array<{ id: string }>>(settings, 'videos', {
       method: 'POST',
       body: JSON.stringify({
-        title: item.title || 'Official Collection',
+        title: cleanTitle || 'Official Collection',
         slug,
         thumbnail_url: item.thumbnail_url,
         category: 'New Collasion',
