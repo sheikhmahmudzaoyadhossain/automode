@@ -35,8 +35,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       uploaded: 0,
       linksApproved: 0,
       posted: 0,
+      remaining_scrape_estimate: 0,
       remaining_upload_pending: 0,
       remaining_telegram_pending: 0,
+      has_more_scrape: false,
       has_more_uploads: false,
       has_more_telegram: false,
     };
@@ -69,6 +71,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         summary.scraped += res.scraped;
         summary.inserted += res.inserted;
         summary.skipped += res.skipped;
+        if (res.has_more_scrape) summary.has_more_scrape = true;
+        summary.remaining_scrape_estimate += res.remaining_scrape_estimate;
       }
     }
 

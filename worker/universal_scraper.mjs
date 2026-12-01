@@ -168,7 +168,7 @@ export function extractPostMedia(postHtml, postUrl, fallbackTitle = '', fallback
   return { source_post_url: postUrl, title, thumbnail_url, video_parts: allParts };
 }
 
-export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 12) {
+export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 50) {
   const parsedSource = new URL(sourceUrl);
   const origin = parsedSource.origin;
 
@@ -222,6 +222,13 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
       if (toVisit.length >= maxNewPosts) break;
     }
     for (const item of toVisit) {
+      if (item.contentHtml) {
+        const inlineMedia = extractPostMedia(item.contentHtml, item.url, item.title, item.thumb);
+        if (inlineMedia && inlineMedia.video_parts.some((p) => !isImageUrl(p))) {
+          candidates.push(inlineMedia);
+          continue;
+        }
+      }
       try {
         const pRes = await fetch(item.url, { headers: { ...BROWSER_HEADERS, Referer: origin } });
         if (!pRes.ok) continue;
@@ -250,6 +257,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
               url: p.link,
               title: p.title?.rendered,
               thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
+              contentHtml: p.content?.rendered,
             }));
           return await visitPostUrls(items, 'wordpress-api');
         }

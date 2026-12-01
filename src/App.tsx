@@ -157,8 +157,10 @@ export function App() {
         uploaded: number;
         linksApproved: number;
         posted: number;
+        remaining_scrape_estimate?: number;
         remaining_upload_pending?: number;
         remaining_telegram_pending?: number;
+        has_more_scrape?: boolean;
         has_more_uploads?: boolean;
         has_more_telegram?: boolean;
       };
@@ -169,30 +171,47 @@ export function App() {
       );
       await refreshAll();
 
-      const inserted = res.summary?.inserted ?? 0;
+      let totalInserted = res.summary?.inserted ?? 0;
       let totalUploaded = res.summary?.uploaded ?? 0;
       let totalPosted = res.summary?.posted ?? 0;
 
+      let hasMoreScrape = Boolean(res.summary?.has_more_scrape);
+      let hasMoreUploads = Boolean(res.summary?.has_more_uploads);
+      let hasMoreTelegram = Boolean(res.summary?.has_more_telegram);
+
+      let guard = 0;
+      while (hasMoreScrape && (stage === 'scrape' || stage === 'all') && guard < 10) {
+        guard++;
+        const nextScrape = await callApi<{ ok: boolean; summary?: PipelineSummary }>(
+          '/api/run-pipeline',
+          { stage: 'scrape' }
+        );
+        await refreshAll();
+        totalInserted += nextScrape.summary?.inserted ?? 0;
+        totalUploaded += nextScrape.summary?.uploaded ?? 0;
+        totalPosted += nextScrape.summary?.posted ?? 0;
+        hasMoreScrape = Boolean(nextScrape.summary?.has_more_scrape);
+        if (nextScrape.summary?.has_more_uploads) hasMoreUploads = true;
+        if (nextScrape.summary?.has_more_telegram) hasMoreTelegram = true;
+      }
+
       if (stage === 'scrape' || stage === 'all') {
-        if (inserted === 0) {
+        if (totalInserted === 0) {
           showToast('Scan complete — 0 new content found (all up to date)', 'info');
         } else {
           showToast(
-            `Scan complete — ${inserted} new content${inserted === 1 ? '' : 's'} found & queued!`,
+            `Scan complete — ${totalInserted} new content${totalInserted === 1 ? '' : 's'} found & queued!`,
             'success'
           );
         }
       }
-
-      let hasMoreUploads = Boolean(res.summary?.has_more_uploads);
-      let hasMoreTelegram = Boolean(res.summary?.has_more_telegram);
 
       const shouldContinueUploads =
         activeSettings?.auto_upload || stage === 'upload';
       const shouldContinueTelegram =
         activeSettings?.auto_telegram || stage === 'telegram';
 
-      let guard = 0;
+      guard = 0;
       while (hasMoreUploads && shouldContinueUploads && guard < 40) {
         guard++;
         const nextRes = await callApi<{ ok: boolean; summary?: PipelineSummary }>(

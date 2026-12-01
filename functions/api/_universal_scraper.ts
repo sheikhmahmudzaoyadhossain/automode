@@ -225,11 +225,13 @@ export function extractPostMedia(
 export async function scrapeUniversalSource(
   sourceUrl: string,
   existingUrls: Set<string>,
-  maxNewPosts = 12
+  maxNewPosts = 3
 ): Promise<{
   scraped: number;
   skipped: number;
   candidates: ScrapedPostCandidate[];
+  has_more_scrape: boolean;
+  remaining_scrape_estimate: number;
   strategy: string;
 }> {
   const parsedSource = new URL(sourceUrl);
@@ -268,12 +270,17 @@ export async function scrapeUniversalSource(
           const entries = json.feed?.entry || [];
           const candidates: ScrapedPostCandidate[] = [];
           let skipped = 0;
+          let remainingNew = 0;
 
           for (const entry of entries) {
             const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
             if (!postUrl) continue;
             if (existingUrls.has(postUrl)) {
               skipped++;
+              continue;
+            }
+            if (candidates.length >= maxNewPosts) {
+              remainingNew++;
               continue;
             }
             const bodyHtml = entry.content?.$t || entry.summary?.$t || '';
@@ -298,6 +305,8 @@ export async function scrapeUniversalSource(
             scraped: entries.length,
             skipped,
             candidates,
+            has_more_scrape: remainingNew > 0,
+            remaining_scrape_estimate: remainingNew,
             strategy: 'blogger-json',
           };
         }
@@ -307,25 +316,41 @@ export async function scrapeUniversalSource(
     }
   }
 
-  // Helper to visit new post URLs and extract deep media
+  // Helper to visit new post URLs and extract deep media (with optional inline content fast-path)
   const visitPostUrls = async (
-    items: Array<{ url: string; title?: string; thumb?: string }>,
+    items: Array<{ url: string; title?: string; thumb?: string; contentHtml?: string }>,
     strategy: string
   ) => {
     const candidates: ScrapedPostCandidate[] = [];
     let skipped = 0;
-    const toVisit: Array<{ url: string; title?: string; thumb?: string }> = [];
+    const allNew: Array<{ url: string; title?: string; thumb?: string; contentHtml?: string }> = [];
 
     for (const item of items) {
       if (existingUrls.has(item.url)) {
         skipped++;
         continue;
       }
-      toVisit.push(item);
-      if (toVisit.length >= maxNewPosts) break;
+      allNew.push(item);
     }
 
-    for (const item of toVisit) {
+    const toProcess = allNew.slice(0, maxNewPosts);
+    const remainingNew = Math.max(0, allNew.length - toProcess.length);
+
+    for (const item of toProcess) {
+      // Fast-path: extract directly from inline WP content.rendered if it already has video URLs
+      if (item.contentHtml) {
+        const inlineMedia = extractPostMedia(
+          item.contentHtml,
+          item.url,
+          item.title,
+          item.thumb
+        );
+        if (inlineMedia && inlineMedia.video_parts.some((p) => !isImageUrl(p))) {
+          candidates.push(inlineMedia);
+          continue;
+        }
+      }
+
       try {
         const pRes = await fetch(item.url, {
           headers: { ...BROWSER_HEADERS, Referer: origin },
@@ -341,7 +366,14 @@ export async function scrapeUniversalSource(
       }
     }
 
-    return { scraped: items.length, skipped, candidates, strategy };
+    return {
+      scraped: items.length,
+      skipped,
+      candidates,
+      has_more_scrape: remainingNew > 0,
+      remaining_scrape_estimate: remainingNew,
+      strategy,
+    };
   };
 
   // 2. WordPress REST API
@@ -355,6 +387,7 @@ export async function scrapeUniversalSource(
         const posts = JSON.parse(raw) as Array<{
           link?: string;
           title?: { rendered?: string };
+          content?: { rendered?: string };
           _embedded?: { 'wp:featuredmedia'?: Array<{ source_url?: string }> };
         }>;
         if (Array.isArray(posts) && posts.length > 0) {
@@ -364,6 +397,7 @@ export async function scrapeUniversalSource(
               url: p.link!,
               title: p.title?.rendered,
               thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
+              contentHtml: p.content?.rendered,
             }));
           return await visitPostUrls(items, 'wordpress-api');
         }
@@ -437,10 +471,31 @@ export async function scrapeUniversalSource(
   const single = extractPostMedia(homeHtml, sourceUrl);
   if (single) {
     if (existingUrls.has(single.source_post_url)) {
-      return { scraped: 1, skipped: 1, candidates: [], strategy: 'single-page' };
+      return {
+        scraped: 1,
+        skipped: 1,
+        candidates: [],
+        has_more_scrape: false,
+        remaining_scrape_estimate: 0,
+        strategy: 'single-page',
+      };
     }
-    return { scraped: 1, skipped: 0, candidates: [single], strategy: 'single-page' };
+    return {
+      scraped: 1,
+      skipped: 0,
+      candidates: [single],
+      has_more_scrape: false,
+      remaining_scrape_estimate: 0,
+      strategy: 'single-page',
+    };
   }
 
-  return { scraped: 0, skipped: 0, candidates: [], strategy: 'none' };
+  return {
+    scraped: 0,
+    skipped: 0,
+    candidates: [],
+    has_more_scrape: false,
+    remaining_scrape_estimate: 0,
+    strategy: 'none',
+  };
 }

@@ -267,7 +267,13 @@ export async function scrapeSource(
   skipDuplicates = true,
   triggerType: 'Manual' | 'Auto (30-min)' = 'Manual',
   r2Cfg?: R2Config
-): Promise<{ scraped: number; inserted: number; skipped: number }> {
+): Promise<{
+  scraped: number;
+  inserted: number;
+  skipped: number;
+  has_more_scrape: boolean;
+  remaining_scrape_estimate: number;
+}> {
   await sbFetch(env, `automation_sources?id=eq.${source.id}`, {
     method: 'PATCH',
     body: JSON.stringify({ status: 'scanning' }),
@@ -296,7 +302,7 @@ export async function scrapeSource(
         ])
       : new Set<string>();
 
-    const result = await scrapeUniversalSource(source.url, existingUrls, 12);
+    const result = await scrapeUniversalSource(source.url, existingUrls, 3);
     scraped = result.scraped;
     skipped = result.skipped;
 
@@ -317,13 +323,18 @@ export async function scrapeSource(
         }
       }
 
+      // Cap R2 mirroring to up to 5 content images per post (6 total R2 images/post) to stay strictly under Cloudflare's 50-subrequest limit
+      let mirroredContentImages = 0;
       const finalParts: string[] = [];
       for (const partUrl of item.video_parts) {
-        if (useR2 && r2Cfg && isImageUrl(partUrl)) {
+        if (useR2 && r2Cfg && isImageUrl(partUrl) && mirroredContentImages < 5) {
           try {
             const mirroredPart = await mirrorUrlToR2(r2Cfg, partUrl, 'thumbnails');
-            finalParts.push(mirroredPart ? mirroredPart.publicUrl : partUrl);
-            continue;
+            if (mirroredPart) {
+              mirroredContentImages++;
+              finalParts.push(mirroredPart.publicUrl);
+              continue;
+            }
           } catch {
             // Fallback to original image URL
           }
@@ -370,7 +381,13 @@ export async function scrapeSource(
       `[${triggerType}] [${source.name} | ${originLabel}] (${result.strategy}) Scraped ${scraped} posts — ${inserted} new content, ${skipped} duplicates skipped.`
     );
 
-    return { scraped, inserted, skipped };
+    return {
+      scraped,
+      inserted,
+      skipped,
+      has_more_scrape: result.has_more_scrape,
+      remaining_scrape_estimate: result.remaining_scrape_estimate,
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await sbFetch(env, `automation_sources?id=eq.${source.id}`, {
