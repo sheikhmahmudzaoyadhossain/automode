@@ -66,7 +66,7 @@ function isBadImage(url: string): boolean {
   const lower = url.toLowerCase();
   if (lower.startsWith('data:') || lower.endsWith('.svg')) return true;
   if (isAdUrl(lower)) return true;
-  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading/i.test(
+  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading|clean-frames|clean-thumbnails|_frame\d+\.|_clean\d+\./i.test(
     lower
   );
 }
@@ -140,6 +140,12 @@ export function extractVideosFromFragment(html: string, baseUrl: string): string
   for (const m of html.matchAll(/(https?:\/\/www\.blogger\.com\/video\.g\?token=[^\s"'<>\\]+)/gi)) {
     add(m[1]);
   }
+  for (const m of html.matchAll(/"(?:contentUrl|embedUrl)"\s*:\s*"([^"]+)"/gi)) {
+    add(m[1]);
+  }
+  for (const m of html.matchAll(/<a[^>]+href=["']([^"']+\.(?:mp4|m3u8|webm)(?:\?[^"']*)?)["']/gi)) {
+    if (!/trailer/i.test(m[1])) add(m[1]);
+  }
   for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>\\]*)?)/gi)) {
     if (!/trailer/i.test(m[1])) add(m[1]);
   }
@@ -201,10 +207,15 @@ export function extractPostMedia(
   const posterImg = postHtml.match(/<video[^>]+poster=["']([^"']+)["']/i)?.[1];
 
   const mainFragment = isolateMainContent(postHtml);
-  const videos = extractVideosFromFragment(mainFragment, postUrl);
+  let videos = extractVideosFromFragment(mainFragment, postUrl);
+  if (videos.length === 0) {
+    videos = extractVideosFromFragment(postHtml, postUrl);
+  }
   const rawThumb =
     resolveUrl(ogImg || twImg || posterImg || fallbackThumb, postUrl) || '';
-  const contentImages = extractImagesFromFragment(mainFragment, postUrl, rawThumb);
+  const contentImages = extractImagesFromFragment(mainFragment, postUrl, rawThumb).filter(
+    (img) => !/\/thumbnails\/|_thumb_\d+\./i.test(img)
+  );
 
   const thumbnail_url =
     rawThumb && !isBadImage(rawThumb) ? rawThumb : contentImages[0] || '';
