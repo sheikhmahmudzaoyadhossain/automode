@@ -24,8 +24,141 @@ from pathlib import Path
 
 from PIL import Image
 
-from collect_safe_photos import _load_env, enhance_to_hd, smart_crop_clean_subject
+from collect_safe_photos import _load_env, enhance_to_hd
 from reel_maker import BASE_DIR
+
+_OCR_ENGINE = None
+_LAMA_ENGINE = None
+_LAMA_CHECKED = False
+
+
+def _get_ocr():
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _OCR_ENGINE = RapidOCR()
+        except Exception:
+            _OCR_ENGINE = False
+    return _OCR_ENGINE if _OCR_ENGINE is not False else None
+
+
+def _get_lama():
+    global _LAMA_ENGINE, _LAMA_CHECKED
+    if not _LAMA_CHECKED:
+        _LAMA_CHECKED = True
+        try:
+            from simple_lama_inpainting import SimpleLama
+            _LAMA_ENGINE = SimpleLama()
+        except Exception:
+            _LAMA_ENGINE = None
+    return _LAMA_ENGINE
+
+
+def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
+    """
+    Detect and seamlessly inpaint overlaid text & floating emojis in top (28%) and
+    bottom (42%) zones while protecting faces and preserving the full original aspect ratio.
+    Returns None if the image is a pure graphic/text banner.
+    """
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return pil_img
+
+    rgb = np.array(pil_img.convert("RGB"))
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    h, w = bgr.shape[:2]
+
+    # 1. Face exclusion mask so subject's face is never erased
+    face_mask = np.zeros((h, w), dtype=np.uint8)
+    try:
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        face_cascade = cv2.CascadeClassifier(cascade_path)
+        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
+        for (fx, fy, fw, fh) in faces:
+            pad_x = int(fw * 0.18)
+            pad_y = int(fh * 0.18)
+            x1, y1 = max(0, fx - pad_x), max(0, fy - pad_y)
+            x2, y2 = min(w, fx + fw + pad_x), min(h, fy + fh + pad_y)
+            cv2.rectangle(face_mask, (x1, y1), (x2, y2), 255, -1)
+    except Exception:
+        pass
+
+    top_limit = int(h * 0.28)
+    bot_start = int(h * 0.58)
+    inpaint_mask = np.zeros((h, w), dtype=np.uint8)
+
+    # 2. OCR text detection (and pure-text-banner guard)
+    ocr = _get_ocr()
+    center_text_area = 0
+    if ocr is not None:
+        try:
+            result, _ = ocr(bgr)
+            if result:
+                for item in result:
+                    box = np.array(item[0], dtype=np.int32)
+                    cy = float(np.mean(box[:, 1]))
+                    bx, by, bw, bh = cv2.boundingRect(box)
+                    if top_limit <= cy <= bot_start:
+                        center_text_area += bw * bh
+                    if cy < top_limit or cy > bot_start:
+                        cv2.fillPoly(inpaint_mask, [box], 255)
+        except Exception:
+            pass
+
+    center_area = max(1, w * (bot_start - top_limit))
+    if center_text_area / center_area > 0.35:
+        # Pure graphic/text banner — skip
+        return None
+
+    # 3. High-contrast / neon emoji & sticker blob detection in top/bottom overlay zones
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    # Bright saturated emojis/stickers OR bright white/yellow outlined text strokes
+    sat_mask = ((hsv[:, :, 1] > 145) & (hsv[:, :, 2] > 150)).astype(np.uint8) * 255
+    bright_mask = ((hsv[:, :, 1] < 45) & (hsv[:, :, 2] > 235)).astype(np.uint8) * 255
+    overlay_candidates = cv2.bitwise_or(sat_mask, bright_mask)
+
+    zone_mask = np.zeros((h, w), dtype=np.uint8)
+    zone_mask[:top_limit, :] = 255
+    zone_mask[bot_start:, :] = 255
+    overlay_candidates = cv2.bitwise_and(overlay_candidates, zone_mask)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(overlay_candidates, connectivity=8)
+    min_blob = max(40, int((w * h) * 0.00015))
+    max_blob = int((w * h) * 0.04)
+    for lbl in range(1, num_labels):
+        area = stats[lbl, cv2.CC_STAT_AREA]
+        bw = stats[lbl, cv2.CC_STAT_WIDTH]
+        bh = stats[lbl, cv2.CC_STAT_HEIGHT]
+        if min_blob <= area <= max_blob and bw < w * 0.45 and bh < h * 0.22:
+            inpaint_mask[labels == lbl] = 255
+
+    # Protect faces
+    inpaint_mask = cv2.bitwise_and(inpaint_mask, cv2.bitwise_not(face_mask))
+
+    if np.count_nonzero(inpaint_mask) == 0:
+        return pil_img
+
+    # 4. Dilate mask (13px) to cover outlines and drop shadows
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    dilated_mask = cv2.dilate(inpaint_mask, kernel, iterations=1)
+    dilated_mask = cv2.bitwise_and(dilated_mask, cv2.bitwise_not(face_mask))
+
+    # 5. Seamless Inpainting (LaMa if available, else OpenCV Telea)
+    lama = _get_lama()
+    if lama is not None:
+        try:
+            mask_pil = Image.fromarray(dilated_mask, mode="L")
+            return lama(pil_img.convert("RGB"), mask_pil)
+        except Exception:
+            pass
+
+    inpainted_bgr = cv2.inpaint(bgr, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+    inpainted_rgb = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)
+    return Image.fromarray(inpainted_rgb)
 
 SESSION_DIR = BASE_DIR / "fb_session"
 ENV = _load_env()
@@ -157,23 +290,10 @@ def _build_reels_url(page_url: str) -> str:
     return f"{clean}/reels/"
 
 
-def _crop_reel_thumbnail(img: Image.Image) -> Image.Image:
-    """Trim top (~15%) and bottom (~18%) text-overlay margins on vertical Reel thumbnails."""
-    w, h = img.size
-    top = int(h * 0.15)
-    bottom = int(h * 0.82)
-    left = int(w * 0.03)
-    right = int(w * 0.97)
-    if (right - left) < 160 or (bottom - top) < 160:
-        return smart_crop_clean_subject(img)
-    cropped = img.crop((left, top, right, bottom))
-    return smart_crop_clean_subject(cropped)
-
-
 async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[dict]:
     """
-    Visit FB Page Reels tab first, then regular feed posts (excluding profile/cover photos).
-    Returns list of {url, is_reel_thumb}.
+    Prioritize clean regular feed post photos first, then Reels tab thumbnails if needed
+    (always excluding profile/cover photos). Returns list of {url, is_reel_thumb}.
     """
     from playwright.async_api import async_playwright
 
@@ -192,8 +312,8 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
         )
         page = context.pages[0] if context.pages else await context.new_page()
 
-        # Stage 1: Reels Tab (primary)
-        await page.goto(reels_url, wait_until="domcontentloaded", timeout=45000)
+        # Stage 1 (Priority): Regular Feed Posts (clean photos without text overlays)
+        await page.goto(base_url, wait_until="domcontentloaded", timeout=45000)
         await asyncio.sleep(4)
 
         if "login" in page.url.lower():
@@ -204,10 +324,22 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
             imgs = await page.evaluate(
                 """() => {
                     const out = [];
-                    const links = document.querySelectorAll('a[href*="/reel/"]');
-                    for (const link of links) {
-                        if (link.closest('[data-pagelet*="ProfileCover" i], [data-pagelet*="ProfilePhoto" i]')) continue;
-                        for (const img of link.querySelectorAll('img')) {
+                    const articles = document.querySelectorAll('div[role="article"]');
+                    for (const art of articles) {
+                        const headerText = (art.innerText || '').slice(0, 220).toLowerCase();
+                        if (
+                            headerText.includes('updated his profile picture') ||
+                            headerText.includes('updated her profile picture') ||
+                            headerText.includes('updated their profile picture') ||
+                            headerText.includes('updated its cover photo') ||
+                            headerText.includes('updated their cover photo') ||
+                            headerText.includes('updated his cover photo') ||
+                            headerText.includes('updated her cover photo')
+                        ) {
+                            continue;
+                        }
+                        for (const img of art.querySelectorAll('a[href*="/photo"] img')) {
+                            if (img.closest('[data-pagelet*="ProfileCover" i], [data-pagelet*="ProfilePhoto" i]')) continue;
                             const src = img.currentSrc || img.src || '';
                             const alt = (img.alt || '').toLowerCase();
                             if (!src.includes('scontent')) continue;
@@ -215,7 +347,7 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
                             if (alt.includes('profile picture') || alt.includes('cover photo')) continue;
                             const w = img.naturalWidth || img.width || 0;
                             const h = img.naturalHeight || img.height || 0;
-                            if (w >= 180 && h >= 220) {
+                            if (w >= 260 && h >= 260) {
                                 out.push(src);
                             }
                         }
@@ -228,7 +360,7 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
                 if base_key in seen_paths:
                     continue
                 seen_paths.add(base_key)
-                collected.append({"url": src, "is_reel_thumb": True})
+                collected.append({"url": src, "is_reel_thumb": False})
                 if len(collected) >= limit * 2:
                     break
             if len(collected) >= limit * 2:
@@ -236,30 +368,18 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
             await page.evaluate("window.scrollBy(0, 1400)")
             await asyncio.sleep(2.0)
 
-        # Stage 2: Regular Feed Posts (secondary if Reels didn't fill the batch)
+        # Stage 2 (Secondary): Reels Tab thumbnails if feed posts didn't fill the batch
         if len(collected) < limit:
-            await page.goto(base_url, wait_until="domcontentloaded", timeout=45000)
+            await page.goto(reels_url, wait_until="domcontentloaded", timeout=45000)
             await asyncio.sleep(4)
             for _ in range(6):
                 imgs = await page.evaluate(
                     """() => {
                         const out = [];
-                        const articles = document.querySelectorAll('div[role="article"]');
-                        for (const art of articles) {
-                            const headerText = (art.innerText || '').slice(0, 220).toLowerCase();
-                            if (
-                                headerText.includes('updated his profile picture') ||
-                                headerText.includes('updated her profile picture') ||
-                                headerText.includes('updated their profile picture') ||
-                                headerText.includes('updated its cover photo') ||
-                                headerText.includes('updated their cover photo') ||
-                                headerText.includes('updated his cover photo') ||
-                                headerText.includes('updated her cover photo')
-                            ) {
-                                continue;
-                            }
-                            for (const img of art.querySelectorAll('a[href*="/photo"] img')) {
-                                if (img.closest('[data-pagelet*="ProfileCover" i], [data-pagelet*="ProfilePhoto" i]')) continue;
+                        const links = document.querySelectorAll('a[href*="/reel/"]');
+                        for (const link of links) {
+                            if (link.closest('[data-pagelet*="ProfileCover" i], [data-pagelet*="ProfilePhoto" i]')) continue;
+                            for (const img of link.querySelectorAll('img')) {
                                 const src = img.currentSrc || img.src || '';
                                 const alt = (img.alt || '').toLowerCase();
                                 if (!src.includes('scontent')) continue;
@@ -267,7 +387,7 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
                                 if (alt.includes('profile picture') || alt.includes('cover photo')) continue;
                                 const w = img.naturalWidth || img.width || 0;
                                 const h = img.naturalHeight || img.height || 0;
-                                if (w >= 260 && h >= 260) {
+                                if (w >= 180 && h >= 220) {
                                     out.push(src);
                                 }
                             }
@@ -280,7 +400,7 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
                     if base_key in seen_paths:
                         continue
                     seen_paths.add(base_key)
-                    collected.append({"url": src, "is_reel_thumb": False})
+                    collected.append({"url": src, "is_reel_thumb": True})
                     if len(collected) >= limit * 2:
                         break
                 if len(collected) >= limit * 2:
@@ -301,7 +421,7 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
     existing_rows = sb_fetch("fb_collected_photos?select=source_hash") or []
     existing_hashes = {r["source_hash"] for r in existing_rows}
 
-    add_log("info", f"Collecting Reels & post photos from: {page_url}")
+    add_log("info", f"Collecting clean post & Reels photos from: {page_url}")
     candidates = await scrape_facebook_page_photos(page_url, limit=limit)
     uploaded_count = 0
 
@@ -309,7 +429,6 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
         if uploaded_count >= limit:
             break
         img_url = item["url"]
-        is_reel_thumb = item["is_reel_thumb"]
         stable_path = img_url.split("?")[0]
         source_hash = hashlib.sha256(stable_path.encode("utf-8")).hexdigest()[:24]
         if source_hash in existing_hashes:
@@ -325,8 +444,10 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
             with Image.open(io.BytesIO(raw_bytes)) as im:
                 if im.width < 180 or im.height < 180:
                     continue
-                rgb = im.convert("RGB")
-                cleaned = _crop_reel_thumbnail(rgb) if is_reel_thumb else smart_crop_clean_subject(rgb)
+                # Preserve full original frame & aspect ratio; erase overlaid text/emojis
+                cleaned = erase_text_and_emojis(im.convert("RGB"))
+                if cleaned is None:
+                    continue
                 enhanced = enhance_to_hd(cleaned, min_width=1080)
 
                 buf = io.BytesIO()

@@ -1,62 +1,46 @@
-# Registers and immediately starts a hidden Windows background daemon ("AutoMode-FB-Daemon")
-# that listens for 1-click "Collect & Clean Photos" triggers from the AutoMode dashboard.
-# Uses Task Scheduler when elevated, or falls back to the user's Startup folder (no admin required).
+# Registers/updates and immediately starts the hidden Windows background daemon ("AutoMode-FB-Daemon")
+# using the exact Python interpreter with Playwright/Pillow/OpenCV installed, and verifies it is running.
 
 $TaskName = "AutoMode-FB-Daemon"
-$PythonwCmd = Get-Command pythonw -ErrorAction SilentlyContinue
-if ($PythonwCmd) {
-    $ExePath = $PythonwCmd.Source
-} else {
-    $ExePath = (Get-Command python).Source
+$WorkDir = "C:\Users\SM ZAOYAD\.gemini\antigravity\scratch\automode"
+$DaemonScript = "$WorkDir\worker\fb_daemon.py"
+
+$PythonExe = (Get-Command python).Source
+$PythonwExe = Join-Path (Split-Path $PythonExe) "pythonw.exe"
+if (-not (Test-Path $PythonwExe)) {
+    $PythonwExe = $PythonExe
 }
 
-$DaemonScript = "C:\Users\SM ZAOYAD\.gemini\antigravity\scratch\automode\worker\fb_daemon.py"
-$WorkDir = "C:\Users\SM ZAOYAD\.gemini\antigravity\scratch\automode"
+# Verify required packages exist in this Python interpreter
+& $PythonExe -c "import playwright, PIL, cv2, rapidocr_onnxruntime" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    throw "Required Python packages (playwright, PIL, cv2, rapidocr_onnxruntime) are missing in $PythonExe"
+}
 
-$RegisteredTask = $false
-try {
-    $Action = New-ScheduledTaskAction `
-        -Execute $ExePath `
-        -Argument "`"$DaemonScript`"" `
-        -WorkingDirectory $WorkDir
+# Kill any stale fb_daemon.py processes
+Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%fb_daemon.py%'" -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 600
 
-    $Trigger = New-ScheduledTaskTrigger -AtLogOn
-
-    $Settings = New-ScheduledTaskSettingsSet `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable `
-        -Hidden `
-        -ExecutionTimeLimit (New-TimeSpan -Days 0) `
-        -RestartCount 3 `
-        -RestartInterval (New-TimeSpan -Minutes 1)
-
-    Register-ScheduledTask `
-        -TaskName $TaskName `
-        -Action $Action `
-        -Trigger $Trigger `
-        -Settings $Settings `
-        -Description "Silent background listener for AutoMode Facebook Photo Collector" `
-        -Force -ErrorAction Stop | Out-Null
-
-    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-    $RegisteredTask = $true
-    Write-Host "Scheduled Task '$TaskName' registered and started ($ExePath)." -ForegroundColor Green
-} catch {
-    # Non-admin fallback: Startup VBS launcher + immediate hidden background process
-    $StartupDir = [Environment]::GetFolderPath('Startup')
-    $VbsPath = Join-Path $StartupDir "$TaskName.vbs"
-    $VbsContent = @"
+# Install Startup VBS launcher (works without admin rights)
+$StartupDir = [Environment]::GetFolderPath('Startup')
+$VbsPath = Join-Path $StartupDir "$TaskName.vbs"
+$VbsContent = @"
 Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$WorkDir"
-WshShell.Run """$ExePath"" ""$DaemonScript""", 0, False
+WshShell.Run """$PythonwExe"" ""$DaemonScript""", 0, False
 "@
-    Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
+Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
 
-    # Stop any existing fb_daemon.py process before starting a fresh one
-    Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%fb_daemon.py%'" -ErrorAction SilentlyContinue |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# Launch immediately in background
+Start-Process -FilePath $PythonwExe -ArgumentList "`"$DaemonScript`"" -WorkingDirectory $WorkDir -WindowStyle Hidden
+Start-Sleep -Seconds 2
 
-    Start-Process -FilePath $ExePath -ArgumentList "`"$DaemonScript`"" -WorkingDirectory $WorkDir -WindowStyle Hidden
-    Write-Host "Installed Startup launcher ($VbsPath) and started '$TaskName' in background ($ExePath)." -ForegroundColor Green
+# Verify process is actively running
+$Running = Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%fb_daemon.py%'" -ErrorAction SilentlyContinue
+if (-not $Running) {
+    throw "Failed to verify running fb_daemon.py process."
 }
+
+$Pids = ($Running | Select-Object -ExpandProperty ProcessId) -join ", "
+Write-Host "Verified '$TaskName' is actively running (PID: $Pids) using $PythonwExe." -ForegroundColor Green
