@@ -70,10 +70,18 @@ create table if not exists public.automation_settings (
   r2_secret_access_key text not null default '',
   r2_public_url text not null default '',
   last_auto_scan_at timestamptz,
+  fb_reels_enabled boolean not null default false,
+  fb_reels_times text not null default '11:00,16:00,20:30,23:30',
+  fb_reels_source text not null default 'safe_photos',
+  fb_page_url text not null default 'https://www.facebook.com/dekhbinaki',
   updated_at timestamptz not null default now()
 );
 
 alter table public.automation_settings add column if not exists last_auto_scan_at timestamptz;
+alter table public.automation_settings add column if not exists fb_reels_enabled boolean not null default false;
+alter table public.automation_settings add column if not exists fb_reels_times text not null default '11:00,16:00,20:30,23:30';
+alter table public.automation_settings add column if not exists fb_reels_source text not null default 'safe_photos';
+alter table public.automation_settings add column if not exists fb_page_url text not null default 'https://www.facebook.com/dekhbinaki';
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;
@@ -141,6 +149,20 @@ create table if not exists public.scraped_history (
   created_at timestamptz not null default now()
 );
 
+-- 6. fb_reels_history (duplicate prevention & audit log for Facebook Reels)
+create table if not exists public.fb_reels_history (
+  id uuid primary key default gen_random_uuid(),
+  source_key text not null unique,
+  image_url text not null,
+  hook_text text not null,
+  caption text not null,
+  first_comment_url text not null,
+  fb_reel_url text,
+  status text not null default 'published' check (status in ('queued', 'published', 'failed')),
+  error_message text,
+  created_at timestamptz not null default now()
+);
+
 create index if not exists idx_automation_queue_created_at on public.automation_queue(created_at desc);
 create index if not exists idx_automation_logs_created_at on public.automation_logs(created_at desc);
 
@@ -150,6 +172,7 @@ alter table public.automation_queue enable row level security;
 alter table public.automation_settings enable row level security;
 alter table public.automation_logs enable row level security;
 alter table public.scraped_history enable row level security;
+alter table public.fb_reels_history enable row level security;
 
 drop policy if exists "Authenticated full access sources" on public.automation_sources;
 create policy "Authenticated full access sources"
@@ -170,6 +193,10 @@ create policy "Authenticated full access logs"
 drop policy if exists "Authenticated full access history" on public.scraped_history;
 create policy "Authenticated full access history"
   on public.scraped_history for all to authenticated using (true) with check (true);
+
+drop policy if exists "Authenticated full access fb_reels" on public.fb_reels_history;
+create policy "Authenticated full access fb_reels"
+  on public.fb_reels_history for all to authenticated using (true) with check (true);
 
 -- Seed default source
 insert into public.automation_sources (name, url, source_type, auto_scan, scan_interval_minutes, status)

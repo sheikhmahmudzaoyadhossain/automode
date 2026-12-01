@@ -6,6 +6,7 @@ import type {
   AutomationQueueItem,
   AutomationSettings,
   AutomationSource,
+  FbReelHistoryItem,
   NavTab,
 } from './types/automation';
 import { LoginScreen } from './components/LoginScreen';
@@ -29,6 +30,7 @@ export function App() {
   const [queue, setQueue] = useState<AutomationQueueItem[]>([]);
   const [settings, setSettings] = useState<AutomationSettings | null>(null);
   const [logs, setLogs] = useState<AutomationLog[]>([]);
+  const [fbReelsHistory, setFbReelsHistory] = useState<FbReelHistoryItem[]>([]);
 
   const [running, setRunning] = useState(false);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
@@ -65,14 +67,16 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    const [srcRes, qRes, setRes, logRes] = await Promise.all([
+    const [srcRes, qRes, setRes, logRes, fbRes] = await Promise.all([
       supabase.from('automation_sources').select('*').order('created_at', { ascending: true }),
       supabase.from('automation_queue').select('*').order('created_at', { ascending: false }).limit(200),
       supabase.from('automation_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
+      supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
+    if (fbRes.data) setFbReelsHistory(fbRes.data as FbReelHistoryItem[]);
     if (setRes.data) {
       const loaded = setRes.data as AutomationSettings;
       const storedLocal = localStorage.getItem('automode_last_auto_scan_at');
@@ -494,7 +498,13 @@ export function App() {
             />
           )}
 
-          {activeTab === 'facebook' && <FacebookView />}
+          {activeTab === 'facebook' && (
+            <FacebookView
+              settings={settings}
+              history={fbReelsHistory}
+              onSaveFbSettings={handleSaveSettings}
+            />
+          )}
 
           {activeTab === 'history' && (
             <LogHistoryView

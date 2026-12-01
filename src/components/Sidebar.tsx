@@ -30,7 +30,7 @@ const NAV_ITEMS: Array<{
   { id: 'uploader', label: 'Auto Uploader', icon: UploadCloud },
   { id: 'links', label: 'Direct Links', icon: Link2 },
   { id: 'telegram', label: 'Telegram Bot', icon: Send },
-  { id: 'facebook', label: 'Facebook Page', icon: Share2, badge: 'Soon' },
+  { id: 'facebook', label: 'Facebook Page', icon: Share2 },
   { id: 'history', label: 'Log History', icon: History },
   { id: 'r2', label: 'R2 Storage', icon: HardDrive },
   { id: 'settings', label: 'Settings', icon: Settings },

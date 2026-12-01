@@ -66,7 +66,24 @@ export interface AutomationSettings {
   r2_secret_access_key: string;
   r2_public_url: string;
   last_auto_scan_at?: string | null;
+  fb_reels_enabled?: boolean;
+  fb_reels_times?: string;
+  fb_reels_source?: 'safe_photos' | 'website_thumbs';
+  fb_page_url?: string;
   updated_at: string;
+}
+
+export interface FbReelHistoryItem {
+  id: string;
+  source_key: string;
+  image_url: string;
+  hook_text: string;
+  caption: string;
+  first_comment_url: string;
+  fb_reel_url: string | null;
+  status: 'queued' | 'published' | 'failed';
+  error_message: string | null;
+  created_at: string;
 }
 
 export interface AutomationLog {
