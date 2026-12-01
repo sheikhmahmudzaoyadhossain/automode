@@ -1,0 +1,319 @@
+export const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const AD_DOMAINS = [
+  'a-ads.com',
+  'acceptable.a-ads.com',
+  'doubleclick.net',
+  'googlesyndication.com',
+  'adservice.google',
+  'juicyads.com',
+  'exoclick.com',
+  'trafficjunky',
+  'popads.net',
+  'adsterra',
+  'chaturbate',
+  'stripchat',
+  'bongacams',
+  'livejasmin',
+  'facebook.com/plugins',
+  'platform.twitter.com',
+];
+
+const VIDEO_HOSTS = [
+  'blogger.com/video',
+  'youtube.com',
+  'youtu.be',
+  'dailymotion.com',
+  'vimeo.com',
+  'drive.google.com',
+  'streamtape.com',
+  'doodstream.com',
+  'mixdrop.',
+  'fembed.com',
+  'uqload.',
+  'streamwish.',
+  'voe.sx',
+];
+
+export function isImageUrl(url) {
+  const clean = url.trim().toLowerCase().split('?')[0].split('#')[0];
+  return /\.(jpg|jpeg|png|webp|gif|avif|bmp)$/i.test(clean);
+}
+
+function isDirectVideo(url) {
+  const clean = url.trim().toLowerCase().split('?')[0].split('#')[0];
+  return /\.(mp4|m3u8|webm|mov|mkv|avi)$/i.test(clean);
+}
+
+function isAdUrl(url) {
+  const lower = url.toLowerCase();
+  return AD_DOMAINS.some((d) => lower.includes(d));
+}
+
+function isBadImage(url) {
+  const lower = url.toLowerCase();
+  if (lower.startsWith('data:') || lower.endsWith('.svg')) return true;
+  if (isAdUrl(lower)) return true;
+  return /logo|avatar|icon|favicon|1x1|pixel|tracker|spacer|badge|emoji|spinner|loading/i.test(lower);
+}
+
+function resolveUrl(raw, base) {
+  try {
+    const clean = String(raw || '').replace(/&amp;/g, '&').trim();
+    if (!clean || clean.startsWith('javascript:') || clean.startsWith('#')) return '';
+    return new URL(clean, base).href;
+  } catch {
+    return '';
+  }
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&#x27;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isolateMainContent(html) {
+  let scope = html;
+  const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+  const articleMatch = html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i);
+  if (mainMatch?.[1]) scope = mainMatch[1];
+  else if (articleMatch?.[1]) scope = articleMatch[1];
+
+  scope = scope
+    .replace(/<aside\b[^>]*>[\s\S]*?<\/aside>/gi, ' ')
+    .replace(/<footer\b[^>]*>[\s\S]*?<\/footer>/gi, ' ')
+    .replace(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi, ' ');
+
+  const relatedIdx = scope.search(/<(?:div|section)[^>]+(?:id|class)=["'][^"']*related[^"']*["']/i);
+  if (relatedIdx > 200) scope = scope.slice(0, relatedIdx);
+  return scope;
+}
+
+export function extractVideosFromFragment(html, baseUrl) {
+  const found = new Map();
+  const add = (raw) => {
+    const resolved = resolveUrl(raw, baseUrl);
+    if (!resolved || isAdUrl(resolved)) return;
+    const lower = resolved.toLowerCase();
+    const dedupKey = lower.split('?')[0].split('#')[0];
+    if (isDirectVideo(lower) || VIDEO_HOSTS.some((h) => lower.includes(h))) {
+      const key = isDirectVideo(lower) ? dedupKey : resolved;
+      if (!found.has(key)) found.set(key, resolved);
+    }
+  };
+  for (const m of html.matchAll(/<(?:video|source)[^>]+(?:src|data-src)=["']([^"']{6,})["']/gi)) add(m[1]);
+  for (const m of html.matchAll(/<iframe[^>]+(?:src|data-src)=["']([^"']{8,})["']/gi)) {
+    const resolved = resolveUrl(m[1], baseUrl);
+    if (resolved && !isAdUrl(resolved) && !found.has(resolved)) found.set(resolved, resolved);
+  }
+  for (const m of html.matchAll(/(https?:\/\/www\.blogger\.com\/video\.g\?token=[^\s"'<>\\]+)/gi)) add(m[1]);
+  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>\\]*)?)/gi)) {
+    if (!/trailer/i.test(m[1])) add(m[1]);
+  }
+  return Array.from(found.values());
+}
+
+export function extractImagesFromFragment(html, baseUrl, excludeThumb = '') {
+  const found = new Set();
+  const add = (raw) => {
+    const resolved = resolveUrl(raw, baseUrl);
+    if (!resolved || isBadImage(resolved)) return;
+    if (excludeThumb && resolved === excludeThumb) return;
+    found.add(resolved);
+  };
+  for (const m of html.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = m[0];
+    const dataSrc = tag.match(/\b(?:data-src|data-lazy-src|data-original)=["']([^"']+)["']/i)?.[1] || '';
+    const srcset = tag.match(/\bsrcset=["']([^"']+)["']/i)?.[1] || '';
+    const src = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1] || '';
+    let bestSrc = dataSrc || src;
+    if (srcset) {
+      const candidates = srcset.split(',').map((s) => s.trim().split(/\s+/)[0]).filter(Boolean);
+      if (candidates.length > 0) bestSrc = candidates[candidates.length - 1];
+    }
+    if (bestSrc) add(bestSrc);
+  }
+  return Array.from(found);
+}
+
+export function extractPostMedia(postHtml, postUrl, fallbackTitle = '', fallbackThumb = '') {
+  const ogTitle = postHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const h1Title = postHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '');
+  const docTitle = postHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+  const title = decodeHtmlEntities(ogTitle || h1Title || docTitle || fallbackTitle || 'Untitled');
+
+  const ogImg = postHtml.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const twImg = postHtml.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const posterImg = postHtml.match(/<video[^>]+poster=["']([^"']+)["']/i)?.[1];
+
+  const mainFragment = isolateMainContent(postHtml);
+  const videos = extractVideosFromFragment(mainFragment, postUrl);
+  const rawThumb = resolveUrl(ogImg || twImg || posterImg || fallbackThumb, postUrl) || '';
+  const contentImages = extractImagesFromFragment(mainFragment, postUrl, rawThumb);
+  const thumbnail_url = rawThumb && !isBadImage(rawThumb) ? rawThumb : contentImages[0] || '';
+  const allParts = [...videos, ...contentImages];
+  if (!thumbnail_url || allParts.length === 0) return null;
+  return { source_post_url: postUrl, title, thumbnail_url, video_parts: allParts };
+}
+
+export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 12) {
+  const parsedSource = new URL(sourceUrl);
+  const origin = parsedSource.origin;
+
+  const homeRes = await fetch(sourceUrl, { headers: BROWSER_HEADERS });
+  if (!homeRes.ok) throw new Error(`Website returned HTTP ${homeRes.status} for ${sourceUrl}`);
+  const homeHtml = await homeRes.text();
+  const isBlogspotHost = parsedSource.hostname.toLowerCase().includes('blogspot.');
+  const isBloggerMeta = /<meta[^>]+name=["']generator["'][^>]+content=["'][^"']*blogger/i.test(homeHtml);
+
+  if (isBlogspotHost || isBloggerMeta) {
+    try {
+      const feedRes = await fetch(`${origin}/feeds/posts/default?alt=json&max-results=50`, {
+        headers: { ...BROWSER_HEADERS, Accept: 'application/json' },
+      });
+      if (feedRes.ok) {
+        const raw = await feedRes.text();
+        if (!raw.trimStart().startsWith('<')) {
+          const json = JSON.parse(raw);
+          const entries = json.feed?.entry || [];
+          const candidates = [];
+          let skipped = 0;
+          for (const entry of entries) {
+            const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
+            if (!postUrl) continue;
+            if (existingUrls.has(postUrl)) { skipped++; continue; }
+            const bodyHtml = entry.content?.$t || entry.summary?.$t || '';
+            const videos = extractVideosFromFragment(bodyHtml, postUrl);
+            const thumb = extractImagesFromFragment(bodyHtml, postUrl)[0] || entry.media$thumbnail?.url || '';
+            const imgs = extractImagesFromFragment(bodyHtml, postUrl, thumb);
+            const title = decodeHtmlEntities(entry.title?.$t || 'Untitled Video');
+            const parts = [...videos, ...imgs];
+            if (thumb && parts.length > 0) {
+              candidates.push({ source_post_url: postUrl, title, thumbnail_url: thumb, video_parts: parts });
+            }
+          }
+          return { scraped: entries.length, skipped, candidates, strategy: 'blogger-json' };
+        }
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  const visitPostUrls = async (items, strategy) => {
+    const candidates = [];
+    let skipped = 0;
+    const toVisit = [];
+    for (const item of items) {
+      if (existingUrls.has(item.url)) { skipped++; continue; }
+      toVisit.push(item);
+      if (toVisit.length >= maxNewPosts) break;
+    }
+    for (const item of toVisit) {
+      try {
+        const pRes = await fetch(item.url, { headers: { ...BROWSER_HEADERS, Referer: origin } });
+        if (!pRes.ok) continue;
+        const pHtml = await pRes.text();
+        const extracted = extractPostMedia(pHtml, item.url, item.title, item.thumb);
+        if (extracted) candidates.push(extracted);
+      } catch {
+        // Skip unreachable post
+      }
+    }
+    return { scraped: items.length, skipped, candidates, strategy };
+  };
+
+  try {
+    const wpRes = await fetch(`${origin}/wp-json/wp/v2/posts?per_page=25&_embed`, {
+      headers: { ...BROWSER_HEADERS, Accept: 'application/json', Referer: origin },
+    });
+    if (wpRes.ok) {
+      const raw = await wpRes.text();
+      if (!raw.trimStart().startsWith('<')) {
+        const posts = JSON.parse(raw);
+        if (Array.isArray(posts) && posts.length > 0) {
+          const items = posts
+            .filter((p) => Boolean(p.link))
+            .map((p) => ({
+              url: p.link,
+              title: p.title?.rendered,
+              thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
+            }));
+          return await visitPostUrls(items, 'wordpress-api');
+        }
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  try {
+    const rssHref =
+      homeHtml.match(/<link[^>]+type=["']application\/(?:rss|atom)\+xml["'][^>]+href=["']([^"']+)["']/i)?.[1] ||
+      `${origin}/feed/`;
+    const rssUrl = resolveUrl(rssHref, origin);
+    if (rssUrl) {
+      const rssRes = await fetch(rssUrl, { headers: BROWSER_HEADERS });
+      if (rssRes.ok) {
+        const xml = await rssRes.text();
+        if (/<(?:rss|feed|channel)\b/i.test(xml)) {
+          const items = [];
+          for (const m of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+            const block = m[1];
+            const link = block.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1]?.trim();
+            const title = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim();
+            if (link && /^https?:/i.test(link)) items.push({ url: link, title });
+          }
+          if (items.length > 0) return await visitPostUrls(items, 'rss-feed');
+        }
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  const discoveredUrls = new Map();
+  for (const m of homeHtml.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]{0,600}?)<\/a>/gi)) {
+    const href = m[1];
+    const inner = m[2];
+    if (!/<img/i.test(inner)) continue;
+    const resolved = resolveUrl(href, sourceUrl);
+    if (!resolved) continue;
+    try {
+      const u = new URL(resolved);
+      if (u.origin !== origin || u.pathname === '/' || u.pathname === '') continue;
+      if (u.search.includes('actors=') || u.search.includes('tag=')) continue;
+      if (/\/(?:category|tag|page|wp-login|admin|contact|privacy|terms|dmca)\b/i.test(u.pathname)) continue;
+      const cardThumb = extractImagesFromFragment(inner, sourceUrl)[0];
+      if (!discoveredUrls.has(resolved)) discoveredUrls.set(resolved, { url: resolved, thumb: cardThumb });
+    } catch {
+      // Ignore
+    }
+  }
+
+  if (discoveredUrls.size > 0) {
+    return await visitPostUrls(Array.from(discoveredUrls.values()), 'html-crawler');
+  }
+
+  const single = extractPostMedia(homeHtml, sourceUrl);
+  if (single) {
+    if (existingUrls.has(single.source_post_url)) {
+      return { scraped: 1, skipped: 1, candidates: [], strategy: 'single-page' };
+    }
+    return { scraped: 1, skipped: 0, candidates: [single], strategy: 'single-page' };
+  }
+
+  return { scraped: 0, skipped: 0, candidates: [], strategy: 'none' };
+}

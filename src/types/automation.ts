@@ -12,7 +12,7 @@ export interface AutomationSource {
   id: string;
   name: string;
   url: string;
-  source_type: 'blogger' | 'generic';
+  source_type: 'auto' | 'blogger' | 'generic';
   auto_scan: boolean;
   scan_interval_minutes: number;
   last_checked_at: string | null;

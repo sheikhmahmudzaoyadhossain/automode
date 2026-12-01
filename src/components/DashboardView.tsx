@@ -25,7 +25,7 @@ interface DashboardViewProps {
   queue: AutomationQueueItem[];
   settings: AutomationSettings | null;
   busyItemId: string | null;
-  onAddSource: (name: string, url: string, sourceType: 'blogger' | 'generic') => Promise<void>;
+  onAddSource: (name: string, url: string) => Promise<void>;
   onDeleteSource: (id: string) => Promise<void>;
   onToggleSourceScan: (source: AutomationSource) => Promise<void>;
   onManualUpload: (queueId: string) => Promise<void>;
@@ -107,7 +107,6 @@ export function DashboardView({
   const [showAddModal, setShowAddModal] = useState(false);
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
-  const [newType, setNewType] = useState<'blogger' | 'generic'>('blogger');
   const [adding, setAdding] = useState(false);
 
   const uploadedCount = queue.filter((q) => q.upload_status === 'uploaded').length;
@@ -119,7 +118,7 @@ export function DashboardView({
     if (!newName.trim() || !newUrl.trim()) return;
     setAdding(true);
     try {
-      await onAddSource(newName.trim(), newUrl.trim(), newType);
+      await onAddSource(newName.trim(), newUrl.trim());
       setNewName('');
       setNewUrl('');
       setShowAddModal(false);
@@ -466,22 +465,9 @@ export function DashboardView({
                   required
                   value={newUrl}
                   onChange={(e) => setNewUrl(e.target.value)}
-                  placeholder="https://unicsociety1.blogspot.com/"
+                  placeholder="https://example.com/"
                   className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Scraper Type
-                </label>
-                <select
-                  value={newType}
-                  onChange={(e) => setNewType(e.target.value as 'blogger' | 'generic')}
-                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
-                >
-                  <option value="blogger">Blogger JSON Feed (Recommended)</option>
-                  <option value="generic">Generic HTML Page</option>
-                </select>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button

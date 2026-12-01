@@ -1,4 +1,5 @@
 import { isR2Configured, mirrorUrlToR2, type R2Config } from './_r2';
+import { isImageUrl, scrapeUniversalSource } from './_universal_scraper';
 
 export interface Env {
   SUPABASE_URL?: string;
@@ -288,94 +289,20 @@ export async function scrapeSource(
       sbFetch<{ source_post_url: string }[]>(env, 'automation_queue?select=source_post_url'),
       sbFetch<{ source_post_url: string }[]>(env, 'scraped_history?select=source_post_url'),
     ]);
-    const existingUrls = new Set([
-      ...queueRows.map((r) => r.source_post_url),
-      ...historyRows.map((r) => r.source_post_url),
-    ]);
+    const existingUrls = skipDuplicates
+      ? new Set([
+          ...queueRows.map((r) => r.source_post_url),
+          ...historyRows.map((r) => r.source_post_url),
+        ])
+      : new Set<string>();
 
-    const candidates: Array<{
-      source_post_url: string;
-      title: string;
-      thumbnail_url: string;
-      video_parts: string[];
-    }> = [];
-
-    const isBlogger = source.source_type === 'blogger' || originLabel.includes('blogspot.com');
-
-    if (isBlogger) {
-      const feedUrl = `${originLabel}/feeds/posts/default?alt=json&max-results=50`;
-      const res = await fetch(feedUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeBot/1.0)' },
-      });
-      if (!res.ok) throw new Error(`Blogger feed returned HTTP ${res.status} for ${originLabel}`);
-      const rawText = await res.text();
-      if (rawText.trimStart().startsWith('<')) {
-        throw new Error(
-          `Blogger feed returned HTML instead of JSON for ${originLabel}. Verify the site is a public Blogger site with feeds enabled.`
-        );
-      }
-      let json: {
-        feed?: {
-          entry?: Array<{
-            title?: { $t?: string };
-            content?: { $t?: string };
-            summary?: { $t?: string };
-            media$thumbnail?: { url?: string };
-            link?: Array<{ rel?: string; href?: string }>;
-          }>;
-        };
-      };
-      try {
-        json = JSON.parse(rawText);
-      } catch {
-        throw new Error(`Invalid JSON returned by Blogger feed at ${originLabel}.`);
-      }
-
-      const entries = json.feed?.entry || [];
-      for (const entry of entries) {
-        const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
-        const html = entry.content?.$t || entry.summary?.$t || '';
-        const parts = extractVideosFromHtml(html);
-        const thumb = extractThumbFromHtml(html) || entry.media$thumbnail?.url || '';
-        const title = (entry.title?.$t || 'Untitled Video').trim();
-        if (postUrl && thumb && parts.length > 0) {
-          candidates.push({
-            source_post_url: postUrl,
-            title,
-            thumbnail_url: thumb,
-            video_parts: parts,
-          });
-        }
-      }
-    } else {
-      const res = await fetch(source.url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeBot/1.0)' },
-      });
-      if (!res.ok) throw new Error(`Generic scrape HTTP ${res.status}`);
-      const html = await res.text();
-      const parts = extractVideosFromHtml(html);
-      const thumb = extractThumbFromHtml(html);
-      const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const title = (titleMatch?.[1] || source.name).trim();
-      if (thumb && parts.length > 0) {
-        candidates.push({
-          source_post_url: source.url,
-          title,
-          thumbnail_url: thumb,
-          video_parts: parts,
-        });
-      }
-    }
-
-    scraped = candidates.length;
+    const result = await scrapeUniversalSource(source.url, existingUrls, 12);
+    scraped = result.scraped;
+    skipped = result.skipped;
 
     const useR2 = Boolean(r2Cfg?.r2_enabled && isR2Configured(r2Cfg));
     const toInsert = [];
-    for (const item of candidates) {
-      if (skipDuplicates && existingUrls.has(item.source_post_url)) {
-        skipped++;
-        continue;
-      }
+    for (const item of result.candidates) {
       let finalThumb = item.thumbnail_url;
       let r2Key: string | null = null;
       if (useR2 && r2Cfg) {
@@ -389,13 +316,28 @@ export async function scrapeSource(
           // Keep original thumbnail URL if mirroring fails
         }
       }
+
+      const finalParts: string[] = [];
+      for (const partUrl of item.video_parts) {
+        if (useR2 && r2Cfg && isImageUrl(partUrl)) {
+          try {
+            const mirroredPart = await mirrorUrlToR2(r2Cfg, partUrl, 'thumbnails');
+            finalParts.push(mirroredPart ? mirroredPart.publicUrl : partUrl);
+            continue;
+          } catch {
+            // Fallback to original image URL
+          }
+        }
+        finalParts.push(partUrl);
+      }
+
       toInsert.push({
         source_id: source.id,
         source_post_url: item.source_post_url,
         title: item.title,
         thumbnail_url: finalThumb,
         r2_key: r2Key,
-        video_parts: item.video_parts,
+        video_parts: finalParts,
         upload_status: 'pending',
         link_status: 'pending',
         telegram_status: 'pending',
@@ -425,7 +367,7 @@ export async function scrapeSource(
       env,
       'SCRAPER',
       inserted > 0 ? 'success' : 'info',
-      `[${triggerType}] [${source.name} | ${originLabel}] Scraped ${scraped} posts — ${inserted} new content, ${skipped} duplicates skipped.`
+      `[${triggerType}] [${source.name} | ${originLabel}] (${result.strategy}) Scraped ${scraped} posts — ${inserted} new content, ${skipped} duplicates skipped.`
     );
 
     return { scraped, inserted, skipped };

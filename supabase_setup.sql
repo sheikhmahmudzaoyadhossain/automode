@@ -8,7 +8,7 @@ create table if not exists public.automation_sources (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   url text not null unique,
-  source_type text not null default 'blogger' check (source_type in ('blogger', 'generic')),
+  source_type text not null default 'auto',
   auto_scan boolean not null default true,
   scan_interval_minutes integer not null default 30,
   last_checked_at timestamptz,
@@ -16,6 +16,9 @@ create table if not exists public.automation_sources (
   status text not null default 'active' check (status in ('active', 'paused', 'scanning', 'error')),
   created_at timestamptz not null default now()
 );
+
+alter table public.automation_sources drop constraint if exists automation_sources_source_type_check;
+alter table public.automation_sources alter column source_type set default 'auto';
 
 -- 2. automation_queue
 create table if not exists public.automation_queue (

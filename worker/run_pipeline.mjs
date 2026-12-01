@@ -4,6 +4,7 @@
  */
 import { AwsClient } from 'aws4fetch';
 import { webcrypto } from 'node:crypto';
+import { isImageUrl, scrapeUniversalSource } from './universal_scraper.mjs';
 
 const subtleCrypto = globalThis.crypto?.subtle || webcrypto.subtle;
 
@@ -204,64 +205,18 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
       sbFetch('automation_queue?select=source_post_url'),
       sbFetch('scraped_history?select=source_post_url'),
     ]);
-    const existingUrls = new Set([
-      ...queueRows.map((r) => r.source_post_url),
-      ...historyRows.map((r) => r.source_post_url),
-    ]);
+    const existingUrls = skipDuplicates
+      ? new Set([
+          ...queueRows.map((r) => r.source_post_url),
+          ...historyRows.map((r) => r.source_post_url),
+        ])
+      : new Set();
 
-    const candidates = [];
-    const isBlogger = source.source_type === 'blogger' || originLabel.includes('blogspot.com');
-
-    if (isBlogger) {
-      const feedUrl = `${originLabel}/feeds/posts/default?alt=json&max-results=50`;
-      const res = await fetch(feedUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeWorker/1.0)' },
-      });
-      if (!res.ok) throw new Error(`Blogger feed returned HTTP ${res.status} for ${originLabel}`);
-      const rawText = await res.text();
-      if (rawText.trimStart().startsWith('<')) {
-        throw new Error(
-          `Blogger feed returned HTML instead of JSON for ${originLabel}. Verify the site is a public Blogger site with feeds enabled.`
-        );
-      }
-      let json;
-      try {
-        json = JSON.parse(rawText);
-      } catch {
-        throw new Error(`Invalid JSON returned by Blogger feed at ${originLabel}.`);
-      }
-      for (const entry of json.feed?.entry || []) {
-        const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
-        const html = entry.content?.$t || entry.summary?.$t || '';
-        const parts = extractVideosFromHtml(html);
-        const thumb = extractThumbFromHtml(html) || entry.media$thumbnail?.url || '';
-        const title = (entry.title?.$t || 'Untitled Video').trim();
-        if (postUrl && thumb && parts.length > 0) {
-          candidates.push({ source_post_url: postUrl, title, thumbnail_url: thumb, video_parts: parts });
-        }
-      }
-    } else {
-      const res = await fetch(source.url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AutoModeWorker/1.0)' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const html = await res.text();
-      const parts = extractVideosFromHtml(html);
-      const thumb = extractThumbFromHtml(html);
-      const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const title = (titleMatch?.[1] || source.name).trim();
-      if (thumb && parts.length > 0) {
-        candidates.push({ source_post_url: source.url, title, thumbnail_url: thumb, video_parts: parts });
-      }
-    }
-
-    let skipped = 0;
+    const result = await scrapeUniversalSource(source.url, existingUrls, 15);
+    const skipped = result.skipped;
     const toInsert = [];
-    for (const item of candidates) {
-      if (skipDuplicates && existingUrls.has(item.source_post_url)) {
-        skipped++;
-        continue;
-      }
+
+    for (const item of result.candidates) {
       let finalThumb = item.thumbnail_url;
       let r2Key = null;
       if (settings?.r2_enabled && isR2Configured(settings)) {
@@ -275,13 +230,28 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
           // Fallback to original URL
         }
       }
+
+      const finalParts = [];
+      for (const partUrl of item.video_parts) {
+        if (settings?.r2_enabled && isR2Configured(settings) && isImageUrl(partUrl)) {
+          try {
+            const mirroredPart = await mirrorUrlToR2(settings, partUrl, 'thumbnails');
+            finalParts.push(mirroredPart ? mirroredPart.publicUrl : partUrl);
+            continue;
+          } catch {
+            // Fallback
+          }
+        }
+        finalParts.push(partUrl);
+      }
+
       toInsert.push({
         source_id: source.id,
         source_post_url: item.source_post_url,
         title: item.title,
         thumbnail_url: finalThumb,
         r2_key: r2Key,
-        video_parts: item.video_parts,
+        video_parts: finalParts,
         upload_status: 'pending',
         link_status: 'pending',
         telegram_status: 'pending',
@@ -309,7 +279,7 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
     await addLog(
       'SCRAPER',
       toInsert.length > 0 ? 'success' : 'info',
-      `[${triggerType}] [${source.name} | ${originLabel}] Scraped ${candidates.length} posts — ${toInsert.length} new content, ${skipped} duplicates skipped.`
+      `[${triggerType}] [${source.name} | ${originLabel}] (${result.strategy}) Scraped ${result.scraped} posts — ${toInsert.length} new content, ${skipped} duplicates skipped.`
     );
   } catch (err) {
     await sbFetch(`automation_sources?id=eq.${source.id}`, {

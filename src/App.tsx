@@ -237,15 +237,11 @@ export function App() {
     }
   };
 
-  const handleAddSource = async (
-    name: string,
-    url: string,
-    sourceType: 'blogger' | 'generic'
-  ) => {
+  const handleAddSource = async (name: string, url: string) => {
     const { error } = await supabase.from('automation_sources').insert({
       name,
       url,
-      source_type: sourceType,
+      source_type: 'auto',
       auto_scan: true,
       scan_interval_minutes: settings?.scan_interval_minutes ?? 30,
       status: 'active',
