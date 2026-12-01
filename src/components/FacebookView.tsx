@@ -1,29 +1,40 @@
 import { useState, type FormEvent } from 'react';
-import { Clock, ExternalLink, Film, Save, Share2 } from 'lucide-react';
-import type { AutomationSettings, FbReelHistoryItem } from '../types/automation';
+import { Clock, ExternalLink, Film, ImagePlus, Images, Save, Share2, Trash2 } from 'lucide-react';
+import type { AutomationSettings, FbCollectedPhoto, FbReelHistoryItem } from '../types/automation';
 
 interface FacebookViewProps {
   settings: AutomationSettings | null;
   history: FbReelHistoryItem[];
+  collectedPhotos: FbCollectedPhoto[];
   onSaveFbSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
+  onTriggerPhotoScrape: (scrapeUrl: string) => Promise<void>;
+  onDeleteCollectedPhoto: (photoId: string) => Promise<void>;
 }
 
 export function FacebookView({
   settings,
   history,
+  collectedPhotos,
   onSaveFbSettings,
+  onTriggerPhotoScrape,
+  onDeleteCollectedPhoto,
 }: FacebookViewProps) {
   const [enabled, setEnabled] = useState(settings?.fb_reels_enabled ?? false);
   const [times, setTimes] = useState(
     settings?.fb_reels_times || '11:00,16:00,20:30,23:30'
   );
-  const [source, setSource] = useState<'safe_photos' | 'website_thumbs'>(
+  const [source, setSource] = useState<'safe_photos' | 'website_thumbs' | 'fb_collected_r2'>(
     settings?.fb_reels_source || 'safe_photos'
   );
   const [pageUrl, setPageUrl] = useState(
     settings?.fb_page_url || 'https://www.facebook.com/dekhbinaki'
   );
+  const [scrapePageUrl, setScrapePageUrl] = useState(
+    settings?.fb_photo_scrape_url || ''
+  );
   const [saving, setSaving] = useState(false);
+  const [scraping, setScraping] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -37,6 +48,27 @@ export function FacebookView({
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCollectSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = scrapePageUrl.trim();
+    if (!cleaned) return;
+    setScraping(true);
+    try {
+      await onTriggerPhotoScrape(cleaned);
+    } finally {
+      setScraping(false);
+    }
+  };
+
+  const handleDeletePhoto = async (photoId: string) => {
+    setDeletingId(photoId);
+    try {
+      await onDeleteCollectedPhoto(photoId);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -97,11 +129,12 @@ export function FacebookView({
             <select
               value={source}
               onChange={(e) =>
-                setSource(e.target.value as 'safe_photos' | 'website_thumbs')
+                setSource(e.target.value as 'safe_photos' | 'website_thumbs' | 'fb_collected_r2')
               }
               className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
             >
               <option value="safe_photos">Safe Photos Folder (assets/safe_photos/)</option>
+              <option value="fb_collected_r2">Facebook Collected Photos (R2)</option>
               <option value="website_thumbs">Website Safe Thumbnails (SFW Filtered)</option>
             </select>
           </div>
@@ -135,6 +168,113 @@ export function FacebookView({
           {saving ? 'Saving...' : 'Save Auto-Reels Settings'}
         </button>
       </form>
+
+      <form
+        onSubmit={handleCollectSubmit}
+        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
+            <ImagePlus className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-white">Collect Photos from Facebook Page</h3>
+            <p className="text-xs text-slate-400">
+              Scrapes clean photos via <code className="text-slate-300">fb_session</code>, strips borders/watermarks, enhances to HD, and uploads directly to Cloudflare R2.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <input
+            type="url"
+            required
+            value={scrapePageUrl}
+            onChange={(e) => setScrapePageUrl(e.target.value)}
+            placeholder="https://www.facebook.com/SomePublicPage"
+            className="flex-1 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-cyan-500"
+          />
+          <button
+            type="submit"
+            disabled={scraping}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            {scraping ? 'Queuing...' : 'Collect & Clean Photos'}
+          </button>
+        </div>
+
+        {settings?.fb_photo_scrape_url && (
+          <p className="text-[11px] text-cyan-300">
+            Queued: <code className="text-slate-200">{settings.fb_photo_scrape_url}</code> — run{' '}
+            <code className="text-slate-200">python worker/fb_page_photo_scraper.py</code> to execute.
+          </p>
+        )}
+      </form>
+
+      <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <Images className="h-4 w-4 text-cyan-400" />
+            <h3 className="text-sm font-bold text-white">
+              Collected R2 Photos Gallery ({collectedPhotos.length})
+            </h3>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            {collectedPhotos.filter((p) => !p.used_in_reel).length} Ready
+          </span>
+        </div>
+
+        {collectedPhotos.length === 0 ? (
+          <div className="px-5 py-8 text-center text-xs text-slate-500">
+            No R2 photos collected yet. Paste a Facebook Page URL above and run{' '}
+            <code className="text-slate-300">worker/fb_page_photo_scraper.py</code>.
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-4 p-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {collectedPhotos.map((photo) => (
+              <div
+                key={photo.id}
+                className="group relative overflow-hidden rounded-xl border border-slate-800 bg-[#090d16]"
+              >
+                <div className="aspect-[4/5] w-full overflow-hidden bg-slate-950">
+                  <img
+                    src={photo.r2_url}
+                    alt="Collected R2"
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 p-2.5">
+                  <div className="min-w-0">
+                    <span
+                      className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        photo.used_in_reel
+                          ? 'border-slate-700 bg-slate-800/70 text-slate-400'
+                          : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      {photo.used_in_reel ? 'Used' : 'Ready'}
+                    </span>
+                    <p className="mt-1 truncate text-[10px] text-slate-500" title={photo.source_page_url}>
+                      {photo.source_page_url.replace(/^https?:\/\/(www\.)?facebook\.com\//, '')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePhoto(photo.id)}
+                    disabled={deletingId === photo.id}
+                    title="Delete from R2 & Gallery"
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
         <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">

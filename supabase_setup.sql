@@ -82,6 +82,7 @@ alter table public.automation_settings add column if not exists fb_reels_enabled
 alter table public.automation_settings add column if not exists fb_reels_times text not null default '11:00,16:00,20:30,23:30';
 alter table public.automation_settings add column if not exists fb_reels_source text not null default 'safe_photos';
 alter table public.automation_settings add column if not exists fb_page_url text not null default 'https://www.facebook.com/dekhbinaki';
+alter table public.automation_settings add column if not exists fb_photo_scrape_url text not null default '';
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;
@@ -174,6 +175,17 @@ create table if not exists public.short_links (
   created_at timestamptz not null default now()
 );
 
+-- 8. fb_collected_photos (Cloudflare R2 gallery for FB Reels)
+create table if not exists public.fb_collected_photos (
+  id uuid primary key default gen_random_uuid(),
+  source_page_url text not null,
+  r2_url text not null,
+  r2_key text not null,
+  source_hash text unique not null,
+  used_in_reel boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
 alter table public.fb_reels_history add column if not exists comment_posted boolean not null default false;
 alter table public.fb_reels_history add column if not exists comment_pinned boolean not null default false;
 alter table public.fb_reels_history add column if not exists comments_locked boolean not null default false;
@@ -189,6 +201,7 @@ alter table public.automation_logs enable row level security;
 alter table public.scraped_history enable row level security;
 alter table public.fb_reels_history enable row level security;
 alter table public.short_links enable row level security;
+alter table public.fb_collected_photos enable row level security;
 
 drop policy if exists "Authenticated full access sources" on public.automation_sources;
 create policy "Authenticated full access sources"
@@ -221,6 +234,10 @@ create policy "Authenticated full access short_links"
 drop policy if exists "Public read short_links" on public.short_links;
 create policy "Public read short_links"
   on public.short_links for select to anon using (true);
+
+drop policy if exists "Authenticated full access fb_collected_photos" on public.fb_collected_photos;
+create policy "Authenticated full access fb_collected_photos"
+  on public.fb_collected_photos for all to authenticated using (true) with check (true);
 
 -- Seed default source
 insert into public.automation_sources (name, url, source_type, auto_scan, scan_interval_minutes, status)

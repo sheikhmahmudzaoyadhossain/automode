@@ -68,9 +68,20 @@ export interface AutomationSettings {
   last_auto_scan_at?: string | null;
   fb_reels_enabled?: boolean;
   fb_reels_times?: string;
-  fb_reels_source?: 'safe_photos' | 'website_thumbs';
+  fb_reels_source?: 'safe_photos' | 'website_thumbs' | 'fb_collected_r2';
   fb_page_url?: string;
+  fb_photo_scrape_url?: string;
   updated_at: string;
+}
+
+export interface FbCollectedPhoto {
+  id: string;
+  source_page_url: string;
+  r2_url: string;
+  r2_key: string;
+  source_hash: string;
+  used_in_reel: boolean;
+  created_at: string;
 }
 
 export interface FbReelHistoryItem {

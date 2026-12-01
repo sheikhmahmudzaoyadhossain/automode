@@ -153,6 +153,32 @@ def pick_next_image(source_mode: str, posted_keys: set[str]) -> dict | None:
                 add_log("SCHEDULER", "warn", f"Safe photo auto-refill warning: {exc}")
         return picked
 
+    if source_mode == "fb_collected_r2":
+        rows = sb_fetch(
+            "fb_collected_photos?used_in_reel=eq.false&order=created_at.asc&limit=20"
+        )
+        for row in rows or []:
+            key = f"fb_r2:{row['id']}"
+            if key in posted_keys:
+                continue
+            r2_url = row.get("r2_url") or ""
+            if not r2_url:
+                continue
+            tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+            tmp.close()
+            req = urllib.request.Request(r2_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                Path(tmp.name).write_bytes(r.read())
+            return {
+                "source_key": key,
+                "local_image_path": tmp.name,
+                "cleanup_image": True,
+                "comment_url": SITE_BASE_URL,
+                "image_url": r2_url,
+                "fb_photo_id": row["id"],
+            }
+        return None
+
     # website_thumbs mode: pull uploaded items from automation_queue with SFW filter
     rows = sb_fetch(
         "automation_queue?upload_status=eq.uploaded&order=created_at.desc&limit=50"
@@ -515,6 +541,16 @@ async def main():
             for col in ("comment_posted", "comment_pinned", "comments_locked"):
                 history_payload.pop(col, None)
             sb_fetch("fb_reels_history", "POST", history_payload)
+
+        if candidate.get("fb_photo_id"):
+            try:
+                sb_fetch(
+                    f"fb_collected_photos?id=eq.{candidate['fb_photo_id']}",
+                    "PATCH",
+                    {"used_in_reel": True},
+                )
+            except Exception:
+                pass
 
         add_log(
             "SCHEDULER",

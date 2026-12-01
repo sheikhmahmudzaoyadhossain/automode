@@ -6,6 +6,7 @@ import type {
   AutomationQueueItem,
   AutomationSettings,
   AutomationSource,
+  FbCollectedPhoto,
   FbReelHistoryItem,
   NavTab,
 } from './types/automation';
@@ -31,6 +32,7 @@ export function App() {
   const [settings, setSettings] = useState<AutomationSettings | null>(null);
   const [logs, setLogs] = useState<AutomationLog[]>([]);
   const [fbReelsHistory, setFbReelsHistory] = useState<FbReelHistoryItem[]>([]);
+  const [fbCollectedPhotos, setFbCollectedPhotos] = useState<FbCollectedPhoto[]>([]);
 
   const [running, setRunning] = useState(false);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
@@ -67,16 +69,18 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    const [srcRes, qRes, setRes, logRes, fbRes] = await Promise.all([
+    const [srcRes, qRes, setRes, logRes, fbRes, fbPhotosRes] = await Promise.all([
       supabase.from('automation_sources').select('*').order('created_at', { ascending: true }),
       supabase.from('automation_queue').select('*').order('created_at', { ascending: false }).limit(200),
       supabase.from('automation_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
       supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
+      supabase.from('fb_collected_photos').select('*').order('created_at', { ascending: false }).limit(120),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
     if (fbRes.data) setFbReelsHistory(fbRes.data as FbReelHistoryItem[]);
+    if (fbPhotosRes.data) setFbCollectedPhotos(fbPhotosRes.data as FbCollectedPhoto[]);
     if (setRes.data) {
       const loaded = setRes.data as AutomationSettings;
       const storedLocal = localStorage.getItem('automode_last_auto_scan_at');
@@ -502,7 +506,35 @@ export function App() {
             <FacebookView
               settings={settings}
               history={fbReelsHistory}
+              collectedPhotos={fbCollectedPhotos}
               onSaveFbSettings={handleSaveSettings}
+              onTriggerPhotoScrape={async (scrapeUrl) => {
+                await handleSaveSettings({ fb_photo_scrape_url: scrapeUrl });
+                await supabase.from('automation_logs').insert({
+                  stage: 'SCHEDULER',
+                  level: 'info',
+                  message: `Facebook photo scrape queued for ${scrapeUrl}. Run worker/fb_page_photo_scraper.py to collect & upload to R2.`,
+                });
+                await refreshAll();
+              }}
+              onDeleteCollectedPhoto={async (photoId) => {
+                if (!session?.access_token) return;
+                const res = await fetch('/api/delete-fb-photo', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                  body: JSON.stringify({ photoId }),
+                });
+                const data = (await res.json()) as { error?: string };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to delete photo from R2', 'error');
+                  return;
+                }
+                setFbCollectedPhotos((prev) => prev.filter((p) => p.id !== photoId));
+                showToast('Photo deleted from Cloudflare R2 & gallery.', 'success');
+              }}
             />
           )}
 

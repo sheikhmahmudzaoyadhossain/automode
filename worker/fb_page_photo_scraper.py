@@ -1,0 +1,305 @@
+"""
+Facebook Page Photo Collector + Cleaner + Cloudflare R2 Uploader
+- Reuses persistent Playwright session (./fb_session) to visit a Facebook Page's /photos tab.
+- Skips avatars, icons, emojis, and small thumbnails; deduplicates via source_hash.
+- Cleans & enhances each photo via smart_crop_clean_subject + enhance_to_hd (from collect_safe_photos.py).
+- Uploads directly to Cloudflare R2 under prefix `fb-safe-photos/` using AWS SigV4 (zero Supabase Storage).
+- Saves only lightweight R2 metadata into `fb_collected_photos` and cleans up temp files.
+
+Run:
+  python worker/fb_page_photo_scraper.py --url "https://www.facebook.com/SomePage" --limit 15
+  python worker/fb_page_photo_scraper.py   # Picks up pending fb_photo_scrape_url from automation_settings
+"""
+import asyncio
+import datetime
+import hashlib
+import hmac
+import io
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from PIL import Image
+
+from collect_safe_photos import _load_env, enhance_to_hd, smart_crop_clean_subject
+from reel_maker import BASE_DIR
+
+SESSION_DIR = BASE_DIR / "fb_session"
+ENV = _load_env()
+SUPABASE_URL = ENV.get("SUPABASE_URL", "").rstrip("/")
+SERVICE_KEY = ENV.get("SUPABASE_SERVICE_ROLE_KEY", "")
+
+
+def sb_fetch(path: str, method: str = "GET", body: dict | list | None = None):
+    if not SUPABASE_URL or not SERVICE_KEY:
+        raise RuntimeError("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env")
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        f"{SUPABASE_URL}/rest/v1/{path}",
+        data=data,
+        method=method,
+        headers={
+            "apikey": SERVICE_KEY,
+            "Authorization": f"Bearer {SERVICE_KEY}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw else None
+
+
+def add_log(level: str, message: str):
+    print(f"[FB_PHOTOS] [{level.upper()}] {message}", flush=True)
+    try:
+        sb_fetch("automation_logs", "POST", {"stage": "SCHEDULER", "level": level, "message": message})
+    except Exception:
+        pass
+
+
+def _sign(key: bytes, msg: str) -> bytes:
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _get_signature_key(secret_key: str, date_stamp: str, region: str, service: str) -> bytes:
+    k_date = _sign(("AWS4" + secret_key).encode("utf-8"), date_stamp)
+    k_region = _sign(k_date, region)
+    k_service = _sign(k_region, service)
+    return _sign(k_service, "aws4_request")
+
+
+def upload_bytes_to_r2(settings: dict, r2_key: str, payload: bytes, content_type: str = "image/jpeg") -> str:
+    """Upload bytes directly to Cloudflare R2 using AWS SigV4 PUT and return public URL."""
+    endpoint = (settings.get("r2_endpoint") or "").strip().rstrip("/")
+    bucket = (settings.get("r2_bucket_name") or "").strip().strip("/")
+    access_key = (settings.get("r2_access_key_id") or "").strip()
+    secret_key = (settings.get("r2_secret_access_key") or "").strip()
+    public_url = (settings.get("r2_public_url") or "").strip().rstrip("/")
+
+    if not all([endpoint, bucket, access_key, secret_key, public_url]):
+        raise RuntimeError("Cloudflare R2 credentials are incomplete in automation_settings.")
+
+    clean_key = r2_key.lstrip("/")
+    target_url = f"{endpoint}/{bucket}/{clean_key}"
+    parsed = urllib.parse.urlparse(target_url)
+    host = parsed.netloc
+    canonical_uri = urllib.parse.quote(parsed.path, safe="/-_.~")
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    region = "auto"
+    service = "s3"
+
+    payload_hash = hashlib.sha256(payload).hexdigest()
+    canonical_headers = (
+        f"content-type:{content_type}\n"
+        f"host:{host}\n"
+        f"x-amz-content-sha256:{payload_hash}\n"
+        f"x-amz-date:{amz_date}\n"
+    )
+    signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date"
+    canonical_request = f"PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+
+    credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
+        f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
+    )
+    signing_key = _get_signature_key(secret_key, date_stamp, region, service)
+    signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    auth_header = (
+        f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+
+    req = urllib.request.Request(
+        target_url,
+        data=payload,
+        method="PUT",
+        headers={
+            "Content-Type": content_type,
+            "Cache-Control": "public, max-age=31536000",
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-date": amz_date,
+            "Authorization": auth_header,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        if resp.status not in (200, 201, 204):
+            raise RuntimeError(f"R2 upload returned status {resp.status}")
+
+    return f"{public_url}/{clean_key}"
+
+
+def _build_photos_url(page_url: str) -> str:
+    clean = page_url.strip().rstrip("/")
+    if "/photos" in clean or "sk=photos" in clean:
+        return clean
+    if "profile.php?id=" in clean:
+        sep = "&" if "?" in clean else "?"
+        return f"{clean}{sep}sk=photos"
+    return f"{clean}/photos"
+
+
+async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[str]:
+    """Visit FB Page /photos with Playwright fb_session and return candidate scontent image URLs."""
+    from playwright.async_api import async_playwright
+
+    SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    photos_url = _build_photos_url(page_url)
+    collected: list[str] = []
+    seen_paths: set[str] = set()
+
+    async with async_playwright() as pw:
+        context = await pw.chromium.launch_persistent_context(
+            user_data_dir=str(SESSION_DIR),
+            headless=False,
+            args=["--start-maximized"],
+            no_viewport=True,
+        )
+        page = context.pages[0] if context.pages else await context.new_page()
+        await page.goto(photos_url, wait_until="domcontentloaded", timeout=45000)
+        await asyncio.sleep(4)
+
+        if "login" in page.url.lower():
+            await context.close()
+            raise RuntimeError("Facebook session is not logged in. Run python worker/fb_session_init.py first.")
+
+        for _ in range(6):
+            imgs = await page.evaluate(
+                """() => {
+                    const out = [];
+                    for (const img of document.querySelectorAll('img')) {
+                        const src = img.currentSrc || img.src || '';
+                        if (!src.includes('scontent')) continue;
+                        if (src.includes('emoji') || src.includes('static.xx')) continue;
+                        const w = img.naturalWidth || img.width || 0;
+                        const h = img.naturalHeight || img.height || 0;
+                        if (w >= 260 && h >= 260) {
+                            out.push(src);
+                        }
+                    }
+                    return out;
+                }"""
+            )
+            for src in imgs:
+                base_key = src.split("?")[0]
+                if base_key in seen_paths:
+                    continue
+                seen_paths.add(base_key)
+                collected.append(src)
+                if len(collected) >= limit * 2:
+                    break
+
+            if len(collected) >= limit * 2:
+                break
+            await page.evaluate("window.scrollBy(0, 1400)")
+            await asyncio.sleep(2.2)
+
+        await context.close()
+    return collected
+
+
+async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
+    settings_rows = sb_fetch("automation_settings?id=eq.1&limit=1")
+    if not settings_rows:
+        raise RuntimeError("automation_settings (id=1) not found.")
+    settings = settings_rows[0]
+
+    existing_rows = sb_fetch("fb_collected_photos?select=source_hash") or []
+    existing_hashes = {r["source_hash"] for r in existing_rows}
+
+    add_log("info", f"Scanning Facebook Page photos: {page_url}")
+    raw_urls = await scrape_facebook_page_photos(page_url, limit=limit)
+    uploaded_count = 0
+
+    for img_url in raw_urls:
+        if uploaded_count >= limit:
+            break
+        stable_path = img_url.split("?")[0]
+        source_hash = hashlib.sha256(stable_path.encode("utf-8")).hexdigest()[:24]
+        if source_hash in existing_hashes:
+            continue
+
+        try:
+            req = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw_bytes = resp.read()
+            if len(raw_bytes) < 8192:
+                continue
+
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                if im.width < 240 or im.height < 240:
+                    continue
+                cleaned = smart_crop_clean_subject(im.convert("RGB"))
+                enhanced = enhance_to_hd(cleaned, min_width=1080)
+
+                buf = io.BytesIO()
+                enhanced.save(buf, format="JPEG", quality=93, optimize=True, subsampling=0)
+                jpeg_bytes = buf.getvalue()
+
+            r2_key = f"fb-safe-photos/{source_hash}.jpg"
+            r2_url = upload_bytes_to_r2(settings, r2_key, jpeg_bytes, "image/jpeg")
+
+            sb_fetch(
+                "fb_collected_photos",
+                "POST",
+                {
+                    "source_page_url": page_url,
+                    "r2_url": r2_url,
+                    "r2_key": r2_key,
+                    "source_hash": source_hash,
+                    "used_in_reel": False,
+                },
+            )
+            existing_hashes.add(source_hash)
+            uploaded_count += 1
+            print(f"[FB_PHOTOS] Uploaded to R2: {r2_key} ({enhanced.width}x{enhanced.height})")
+        except Exception as exc:
+            print(f"[FB_PHOTOS] Skipped {stable_path}: {exc}")
+
+    add_log("success", f"Collected & uploaded {uploaded_count} HD photos to R2 from {page_url}")
+    return uploaded_count
+
+
+async def main():
+    limit = 15
+    if "--limit" in sys.argv:
+        idx = sys.argv.index("--limit")
+        if idx + 1 < len(sys.argv):
+            limit = max(1, int(sys.argv[idx + 1]))
+
+    target_url = None
+    if "--url" in sys.argv:
+        idx = sys.argv.index("--url")
+        if idx + 1 < len(sys.argv):
+            target_url = sys.argv[idx + 1].strip()
+
+    triggered_from_db = False
+    if not target_url:
+        rows = sb_fetch("automation_settings?id=eq.1&select=fb_photo_scrape_url&limit=1") or []
+        target_url = (rows[0].get("fb_photo_scrape_url") or "").strip() if rows else ""
+        triggered_from_db = bool(target_url)
+
+    if not target_url:
+        print("No Facebook Page URL provided (--url) or pending in automation_settings.fb_photo_scrape_url.")
+        return
+
+    try:
+        await collect_and_upload_fb_photos(target_url, limit=limit)
+    finally:
+        if triggered_from_db:
+            try:
+                sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
