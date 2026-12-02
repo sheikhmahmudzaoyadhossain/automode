@@ -192,7 +192,7 @@ export function FacebookView({
           <div>
             <h3 className="text-sm font-bold text-white">Collect Photos from Facebook Page</h3>
             <p className="text-xs text-slate-400">
-              Scrapes clean photos via <code className="text-slate-300">fb_session</code>, strips borders/watermarks, enhances to HD, and uploads directly to Cloudflare R2.
+              Runs in <strong>GitHub Cloud</strong> (zero local CPU): scrapes Reels &amp; post photos, erases text/emojis via LaMa AI, enhances to HD, and uploads to Cloudflare R2.
             </p>
           </div>
         </div>
@@ -217,14 +217,14 @@ export function FacebookView({
               <ImagePlus className="h-3.5 w-3.5" />
             )}
             {scraping || settings?.fb_photo_scrape_url?.trim()
-              ? 'Collecting & Cleaning...'
+              ? 'Running in GitHub Cloud...'
               : 'Collect & Clean Photos'}
           </button>
         </div>
 
         {settings?.fb_photo_scrape_url && (
           <p className="text-[11px] text-cyan-300">
-            Active job: <code className="text-slate-200">{settings.fb_photo_scrape_url}</code> — background listener is collecting Reels &amp; post photos and uploading to R2...
+            Running in GitHub Cloud: <code className="text-slate-200">{settings.fb_photo_scrape_url}</code> — LaMa AI cleaning &amp; R2 upload in progress (gallery refreshes automatically when done).
           </p>
         )}
       </form>

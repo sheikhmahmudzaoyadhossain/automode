@@ -537,12 +537,21 @@ export function App() {
               collectedPhotos={fbCollectedPhotos}
               onSaveFbSettings={handleSaveSettings}
               onTriggerPhotoScrape={async (scrapeUrl) => {
-                await handleSaveSettings({ fb_photo_scrape_url: scrapeUrl });
-                await supabase.from('automation_logs').insert({
-                  stage: 'SCHEDULER',
-                  level: 'info',
-                  message: `Facebook photo scrape queued for ${scrapeUrl}. Run worker/fb_page_photo_scraper.py to collect & upload to R2.`,
+                if (!session?.access_token) return;
+                const res = await fetch('/api/trigger-fb-scrape', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                  body: JSON.stringify({ url: scrapeUrl, limit: '10' }),
                 });
+                const data = (await res.json()) as { error?: string };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to dispatch GitHub Cloud workflow', 'error');
+                  return;
+                }
+                showToast('Running photo collector in GitHub Cloud!', 'success');
                 await refreshAll();
               }}
               onDeleteCollectedPhoto={async (photoId) => {

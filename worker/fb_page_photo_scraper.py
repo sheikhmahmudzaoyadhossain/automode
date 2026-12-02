@@ -263,14 +263,16 @@ def _get_signature_key(secret_key: str, date_stamp: str, region: str, service: s
 
 def upload_bytes_to_r2(settings: dict, r2_key: str, payload: bytes, content_type: str = "image/jpeg") -> str:
     """Upload bytes directly to Cloudflare R2 using AWS SigV4 PUT and return public URL."""
-    endpoint = (settings.get("r2_endpoint") or "").strip().rstrip("/")
-    bucket = (settings.get("r2_bucket_name") or "").strip().strip("/")
-    access_key = (settings.get("r2_access_key_id") or "").strip()
-    secret_key = (settings.get("r2_secret_access_key") or "").strip()
-    public_url = (settings.get("r2_public_url") or "").strip().rstrip("/")
+    account_id = (os.environ.get("R2_ACCOUNT_ID") or "").strip()
+    env_endpoint = (os.environ.get("R2_ENDPOINT") or (f"https://{account_id}.r2.cloudflarestorage.com" if account_id else "")).strip()
+    endpoint = (settings.get("r2_endpoint") or env_endpoint).strip().rstrip("/")
+    bucket = (settings.get("r2_bucket_name") or os.environ.get("R2_BUCKET_NAME") or "").strip().strip("/")
+    access_key = (settings.get("r2_access_key_id") or os.environ.get("R2_ACCESS_KEY_ID") or "").strip()
+    secret_key = (settings.get("r2_secret_access_key") or os.environ.get("R2_SECRET_ACCESS_KEY") or "").strip()
+    public_url = (settings.get("r2_public_url") or os.environ.get("R2_PUBLIC_URL") or "").strip().rstrip("/")
 
     if not all([endpoint, bucket, access_key, secret_key, public_url]):
-        raise RuntimeError("Cloudflare R2 credentials are incomplete in automation_settings.")
+        raise RuntimeError("Cloudflare R2 credentials are incomplete in automation_settings or env.")
 
     clean_key = r2_key.lstrip("/")
     target_url = f"{endpoint}/{bucket}/{clean_key}"
@@ -353,18 +355,25 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
     """
     from playwright.async_api import async_playwright
 
-    SESSION_DIR.mkdir(parents=True, exist_ok=True)
     reels_url = _build_reels_url(page_url)
     base_url = _build_base_page_url(page_url)
     collected: list[dict] = []
     seen_paths: set[str] = set()
 
     async with async_playwright() as pw:
-        context = await pw.chromium.launch_persistent_context(
-            user_data_dir=str(SESSION_DIR),
-            headless=True,
-            viewport={"width": 1280, "height": 900},
-        )
+        browser = None
+        if SESSION_DIR.exists() and (SESSION_DIR / "Default").exists():
+            context = await pw.chromium.launch_persistent_context(
+                user_data_dir=str(SESSION_DIR),
+                headless=True,
+                viewport={"width": 1280, "height": 900},
+            )
+        else:
+            browser = await pw.chromium.launch(headless=True)
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 900},
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
         page = context.pages[0] if context.pages else await context.new_page()
 
         # Stage 1 (Priority): Regular Feed Posts (clean photos without text overlays)
@@ -464,6 +473,8 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
                 await asyncio.sleep(2.0)
 
         await context.close()
+        if browser is not None:
+            await browser.close()
     return collected
 
 
@@ -561,12 +572,14 @@ async def main():
 
     try:
         await collect_and_upload_fb_photos(target_url, limit=limit)
+    except Exception as exc:
+        add_log("error", f"Cloud photo collection failed for {target_url}: {exc}")
+        raise
     finally:
-        if triggered_from_db:
-            try:
-                sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
-            except Exception:
-                pass
+        try:
+            sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
