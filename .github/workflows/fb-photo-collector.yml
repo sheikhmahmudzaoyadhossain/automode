@@ -31,7 +31,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
       - name: Cache Pip, Playwright, and LaMa Torch weights
         uses: actions/cache@v4
@@ -66,4 +65,23 @@ jobs:
             python worker/fb_page_photo_scraper.py --url "${{ inputs.target_url }}" --limit "${{ inputs.limit || '10' }}"
           else
             python worker/fb_page_photo_scraper.py --all-saved --limit "${{ inputs.limit || '10' }}"
+          fi
+
+      - name: Clear queue & log on workflow failure
+        if: failure()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            curl -fsS -X PATCH "${SUPABASE_URL%/}/rest/v1/automation_settings?id=eq.1" \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"fb_photo_scrape_url":""}' || true
+            curl -fsS -X POST "${SUPABASE_URL%/}/rest/v1/automation_logs" \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"stage":"SCHEDULER","level":"error","message":"GitHub Cloud Photo Collector workflow failed — check GitHub Actions logs."}' || true
           fi
