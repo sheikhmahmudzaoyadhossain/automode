@@ -536,7 +536,7 @@ export function App() {
               history={fbReelsHistory}
               collectedPhotos={fbCollectedPhotos}
               onSaveFbSettings={handleSaveSettings}
-              onTriggerPhotoScrape={async (scrapeUrl) => {
+              onTriggerPhotoScrape={async (urls) => {
                 if (!session?.access_token) return;
                 const res = await fetch('/api/trigger-fb-scrape', {
                   method: 'POST',
@@ -544,7 +544,7 @@ export function App() {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${session.access_token}`,
                   },
-                  body: JSON.stringify({ url: scrapeUrl, limit: '10' }),
+                  body: JSON.stringify({ urls, limit: '10' }),
                 });
                 const data = (await res.json()) as { error?: string };
                 if (!res.ok) {

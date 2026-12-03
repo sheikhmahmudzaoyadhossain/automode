@@ -83,6 +83,10 @@ alter table public.automation_settings add column if not exists fb_reels_times t
 alter table public.automation_settings add column if not exists fb_reels_source text not null default 'safe_photos';
 alter table public.automation_settings add column if not exists fb_page_url text not null default 'https://www.facebook.com/dekhbinaki';
 alter table public.automation_settings add column if not exists fb_photo_scrape_url text not null default '';
+alter table public.automation_settings add column if not exists fb_photo_sources jsonb not null default '[]'::jsonb;
+alter table public.automation_settings add column if not exists fb_photo_auto_enabled boolean not null default false;
+alter table public.automation_settings add column if not exists fb_photo_interval_hours integer not null default 6;
+alter table public.automation_settings add column if not exists fb_photo_last_run_at timestamptz;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;

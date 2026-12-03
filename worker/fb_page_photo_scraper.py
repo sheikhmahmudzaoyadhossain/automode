@@ -487,8 +487,9 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
     existing_rows = sb_fetch("fb_collected_photos?select=source_hash") or []
     existing_hashes = {r["source_hash"] for r in existing_rows}
 
-    add_log("info", f"Collecting clean post & Reels photos from: {page_url}")
+    add_log("info", f"Cloud scraper opening {page_url}...")
     candidates = await scrape_facebook_page_photos(page_url, limit=limit)
+    add_log("info", f"Cloud scraper opened {page_url}, found {len(candidates)} images")
     uploaded_count = 0
 
     for item in candidates:
@@ -543,37 +544,81 @@ async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
         except Exception as exc:
             print(f"[FB_PHOTOS] Skipped {stable_path}: {exc}")
 
-    add_log("success", f"Collected & uploaded {uploaded_count} HD photos to R2 from {page_url}")
+    add_log("success", f"Uploaded {uploaded_count} photos to R2 from {page_url}")
     return uploaded_count
 
 
+def _parse_iso(ts: str | None) -> datetime.datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
 async def main():
-    limit = 15
+    limit = 10
     if "--limit" in sys.argv:
         idx = sys.argv.index("--limit")
         if idx + 1 < len(sys.argv):
             limit = max(1, int(sys.argv[idx + 1]))
 
-    target_url = None
+    is_cron = "--cron" in sys.argv
+    all_saved = "--all-saved" in sys.argv
+
+    cli_url = None
     if "--url" in sys.argv:
         idx = sys.argv.index("--url")
         if idx + 1 < len(sys.argv):
-            target_url = sys.argv[idx + 1].strip()
+            cli_url = sys.argv[idx + 1].strip()
 
-    triggered_from_db = False
-    if not target_url:
-        rows = sb_fetch("automation_settings?id=eq.1&select=fb_photo_scrape_url&limit=1") or []
-        target_url = (rows[0].get("fb_photo_scrape_url") or "").strip() if rows else ""
-        triggered_from_db = bool(target_url)
+    settings_rows = sb_fetch(
+        "automation_settings?id=eq.1&select=fb_photo_scrape_url,fb_photo_sources,fb_photo_auto_enabled,fb_photo_interval_hours,fb_photo_last_run_at&limit=1"
+    ) or []
+    settings = settings_rows[0] if settings_rows else {}
 
-    if not target_url:
-        print("No Facebook Page URL provided (--url) or pending in automation_settings.fb_photo_scrape_url.")
+    if is_cron:
+        if not settings.get("fb_photo_auto_enabled"):
+            print("[FB_PHOTOS] Hourly cron skipped (fb_photo_auto_enabled is OFF).")
+            return
+        interval_hours = max(1, int(settings.get("fb_photo_interval_hours") or 6))
+        last_run = _parse_iso(settings.get("fb_photo_last_run_at"))
+        if last_run is not None:
+            elapsed_hours = (datetime.datetime.now(datetime.timezone.utc) - last_run).total_seconds() / 3600.0
+            if elapsed_hours < interval_hours - 0.15:
+                print(f"[FB_PHOTOS] Hourly cron skipped ({elapsed_hours:.2f}/{interval_hours}h elapsed).")
+                return
+        all_saved = True
+
+    urls: list[str] = []
+    if cli_url and not all_saved:
+        urls = [u.strip() for u in cli_url.replace("\n", ",").split(",") if u.strip()]
+    else:
+        saved = settings.get("fb_photo_sources") or []
+        if isinstance(saved, list):
+            urls = [str(u).strip() for u in saved if str(u).strip()]
+        if not urls:
+            pending = (settings.get("fb_photo_scrape_url") or "").strip()
+            if pending:
+                urls = [pending]
+
+    if not urls:
+        print("No Facebook Page URLs configured in fb_photo_sources or --url.")
         return
 
     try:
-        await collect_and_upload_fb_photos(target_url, limit=limit)
+        total_uploaded = 0
+        for u in urls:
+            total_uploaded += await collect_and_upload_fb_photos(u, limit=limit)
+        sb_fetch(
+            "automation_settings?id=eq.1",
+            "PATCH",
+            {"fb_photo_last_run_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+        )
+        add_log("success", f"Cloud photo collector finished: {total_uploaded} total photos uploaded across {len(urls)} source(s).")
     except Exception as exc:
-        add_log("error", f"Cloud photo collection failed for {target_url}: {exc}")
+        add_log("error", f"Cloud photo collection failed: {exc}")
         raise
     finally:
         try:

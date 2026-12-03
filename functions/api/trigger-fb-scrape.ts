@@ -1,5 +1,6 @@
 import {
   addLog,
+  getSettings,
   jsonResponse,
   requireAuth,
   sbFetch,
@@ -18,11 +19,29 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
     const ok = await requireAuth(context.request, context.env);
     if (!ok) return jsonResponse({ error: 'Unauthorized' }, 401);
 
-    const body = (await context.request.json()) as { url?: string; limit?: string | number };
-    const targetUrl = (body.url || '').trim();
+    const body = (await context.request.json()) as {
+      url?: string;
+      urls?: string[];
+      limit?: string | number;
+    };
     const limit = String(body.limit || '10').trim() || '10';
-    if (!targetUrl) {
-      return jsonResponse({ error: 'url is required' }, 400);
+
+    let targetUrls: string[] = [];
+    if (Array.isArray(body.urls) && body.urls.length > 0) {
+      targetUrls = body.urls.map((u) => String(u).trim()).filter(Boolean);
+    } else if (body.url?.trim()) {
+      targetUrls = [body.url.trim()];
+    } else {
+      const settings = (await getSettings(context.env)) as unknown as {
+        fb_photo_sources?: string[];
+      };
+      if (Array.isArray(settings?.fb_photo_sources)) {
+        targetUrls = settings.fb_photo_sources.map((u) => String(u).trim()).filter(Boolean);
+      }
+    }
+
+    if (targetUrls.length === 0) {
+      return jsonResponse({ error: 'Add at least one Facebook Page URL first.' }, 400);
     }
 
     const ghToken = (context.env.GITHUB_TOKEN || context.env.GH_TOKEN || '').trim();
@@ -36,9 +55,10 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
       );
     }
 
+    const joined = targetUrls.join(',');
     await sbFetch(context.env, 'automation_settings?id=eq.1', {
       method: 'PATCH',
-      body: JSON.stringify({ fb_photo_scrape_url: targetUrl }),
+      body: JSON.stringify({ fb_photo_scrape_url: joined }),
     });
 
     const ghRes = await fetch(
@@ -54,7 +74,7 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
         body: JSON.stringify({
           ref: ghRef,
           inputs: {
-            target_url: targetUrl,
+            target_url: joined,
             limit,
           },
         }),
@@ -77,10 +97,10 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
       context.env,
       'SCHEDULER',
       'info',
-      `Dispatched GitHub Cloud Photo Collector for ${targetUrl} (limit=${limit}).`
+      `Dispatched GitHub Cloud Photo Collector for ${targetUrls.length} source(s) (limit=${limit}).`
     );
 
-    return jsonResponse({ ok: true, targetUrl, limit });
+    return jsonResponse({ ok: true, targetUrls, limit });
   } catch (err) {
     return jsonResponse(
       { error: err instanceof Error ? err.message : String(err) },

@@ -71,6 +71,10 @@ export interface AutomationSettings {
   fb_reels_source?: 'safe_photos' | 'website_thumbs' | 'fb_collected_r2';
   fb_page_url?: string;
   fb_photo_scrape_url?: string;
+  fb_photo_sources?: string[];
+  fb_photo_auto_enabled?: boolean;
+  fb_photo_interval_hours?: number;
+  fb_photo_last_run_at?: string | null;
   updated_at: string;
 }
 

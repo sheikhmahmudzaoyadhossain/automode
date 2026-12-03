@@ -446,10 +446,11 @@ async function main() {
     const lastMs = new Date(settings.last_auto_scan_at).getTime();
     if (!Number.isNaN(lastMs)) {
       const elapsedMinutes = (Date.now() - lastMs) / 60000;
-      if (elapsedMinutes < scanInterval - 2) {
+      const minElapsed = Math.max(0, scanInterval - 8);
+      if (elapsedMinutes < minElapsed) {
         skipScrape = true;
         console.log(
-          `[SCHEDULER] Skipping scrape (${elapsedMinutes.toFixed(1)}/${scanInterval} min elapsed); checking pending uploads...`
+          `[SCHEDULER] Skipping scrape (${elapsedMinutes.toFixed(1)}/${scanInterval} min elapsed); checking pending uploads/links/telegram...`
         );
       }
     }
@@ -505,6 +506,10 @@ async function main() {
   }
 
   if (!skipScrape) {
+    await sbFetch('automation_settings?id=eq.1', {
+      method: 'PATCH',
+      body: JSON.stringify({ last_auto_scan_at: new Date().toISOString() }),
+    });
     await addLog('SCHEDULER', 'success', `${scanInterval}-min auto-scan pipeline complete.`);
   }
 }

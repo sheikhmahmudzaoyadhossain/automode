@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Clock, ExternalLink, Film, ImagePlus, Images, RefreshCw, Save, Share2, Trash2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Clock, ExternalLink, Film, ImagePlus, Images, Plus, RefreshCw, Save, Share2, Trash2 } from 'lucide-react';
 import type { AutomationSettings, FbCollectedPhoto, FbReelHistoryItem } from '../types/automation';
 
 interface FacebookViewProps {
@@ -7,7 +7,7 @@ interface FacebookViewProps {
   history: FbReelHistoryItem[];
   collectedPhotos: FbCollectedPhoto[];
   onSaveFbSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
-  onTriggerPhotoScrape: (scrapeUrl: string) => Promise<void>;
+  onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
   onDeleteCollectedPhoto: (photoId: string) => Promise<void>;
   onClearAllCollectedPhotos: () => Promise<void>;
 }
@@ -31,13 +31,28 @@ export function FacebookView({
   const [pageUrl, setPageUrl] = useState(
     settings?.fb_page_url || 'https://www.facebook.com/dekhbinaki'
   );
-  const [scrapePageUrl, setScrapePageUrl] = useState(
-    settings?.fb_photo_scrape_url || ''
+  const [newSourceUrl, setNewSourceUrl] = useState('');
+  const [savedSources, setSavedSources] = useState<string[]>(
+    Array.isArray(settings?.fb_photo_sources) ? settings.fb_photo_sources : []
+  );
+  const [autoCollectEnabled, setAutoCollectEnabled] = useState(
+    settings?.fb_photo_auto_enabled ?? false
+  );
+  const [intervalHours, setIntervalHours] = useState(
+    String(settings?.fb_photo_interval_hours ?? 6)
   );
   const [saving, setSaving] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
   const [scraping, setScraping] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [clearingAll, setClearingAll] = useState(false);
+
+  useEffect(() => {
+    if (!settings) return;
+    setSavedSources(Array.isArray(settings.fb_photo_sources) ? settings.fb_photo_sources : []);
+    setAutoCollectEnabled(settings.fb_photo_auto_enabled ?? false);
+    setIntervalHours(String(settings.fb_photo_interval_hours ?? 6));
+  }, [settings]);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -54,13 +69,51 @@ export function FacebookView({
     }
   };
 
-  const handleCollectSubmit = async (e: FormEvent) => {
+  const handleAddSourceUrl = async (e: FormEvent) => {
     e.preventDefault();
-    const cleaned = scrapePageUrl.trim();
+    const cleaned = newSourceUrl.trim();
     if (!cleaned) return;
+    if (savedSources.includes(cleaned)) {
+      setNewSourceUrl('');
+      return;
+    }
+    const next = [...savedSources, cleaned];
+    setSavedSources(next);
+    setNewSourceUrl('');
+    await onSaveFbSettings({ fb_photo_sources: next });
+  };
+
+  const handleRemoveSourceUrl = async (urlToRemove: string) => {
+    const next = savedSources.filter((u) => u !== urlToRemove);
+    setSavedSources(next);
+    await onSaveFbSettings({ fb_photo_sources: next });
+  };
+
+  const handleToggleAutoCollect = async (nextVal: boolean) => {
+    setAutoCollectEnabled(nextVal);
+    await onSaveFbSettings({
+      fb_photo_auto_enabled: nextVal,
+      fb_photo_interval_hours: Math.max(1, Number(intervalHours) || 6),
+    });
+  };
+
+  const handleSaveSchedule = async () => {
+    setSavingSchedule(true);
+    try {
+      await onSaveFbSettings({
+        fb_photo_auto_enabled: autoCollectEnabled,
+        fb_photo_interval_hours: Math.max(1, Number(intervalHours) || 6),
+      });
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleCollectSubmit = async () => {
+    if (savedSources.length === 0) return;
     setScraping(true);
     try {
-      await onTriggerPhotoScrape(cleaned);
+      await onTriggerPhotoScrape(savedSources);
     } finally {
       setScraping(false);
     }
@@ -181,34 +234,116 @@ export function FacebookView({
         </button>
       </form>
 
-      <form
-        onSubmit={handleCollectSubmit}
-        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
-      >
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
-            <ImagePlus className="h-5 w-5" />
+      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
+              <ImagePlus className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white">Collect Photos from Facebook Page</h3>
+              <p className="text-xs text-slate-400">
+                Runs in <strong>GitHub Cloud</strong> (zero local CPU): scrapes Reels &amp; post photos, erases text/emojis via LaMa AI, enhances to HD, and uploads to Cloudflare R2.
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-sm font-bold text-white">Collect Photos from Facebook Page</h3>
-            <p className="text-xs text-slate-400">
-              Runs in <strong>GitHub Cloud</strong> (zero local CPU): scrapes Reels &amp; post photos, erases text/emojis via LaMa AI, enhances to HD, and uploads to Cloudflare R2.
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                autoCollectEnabled
+                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                  : 'border-slate-700 bg-[#090d16] text-slate-400'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={autoCollectEnabled}
+                onChange={(e) => void handleToggleAutoCollect(e.target.checked)}
+                className="h-3.5 w-3.5 accent-cyan-500"
+              />
+              {autoCollectEnabled ? 'Auto-Collect ON' : 'Auto-Collect OFF'}
+            </label>
+
+            <div className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] px-2.5 py-1 text-xs">
+              <span className="text-slate-400">Every</span>
+              <input
+                type="number"
+                min={1}
+                max={168}
+                value={intervalHours}
+                onChange={(e) => setIntervalHours(e.target.value)}
+                className="w-12 bg-transparent text-center font-mono text-white outline-none"
+              />
+              <span className="text-slate-400">hrs</span>
+              <button
+                type="button"
+                onClick={() => void handleSaveSchedule()}
+                disabled={savingSchedule}
+                className="ml-1 rounded-lg bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-cyan-300 hover:bg-slate-700"
+              >
+                {savingSchedule ? '...' : 'Save'}
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 sm:flex-row">
+        <form onSubmit={handleAddSourceUrl} className="flex flex-col gap-3 sm:flex-row">
           <input
             type="url"
             required
-            value={scrapePageUrl}
-            onChange={(e) => setScrapePageUrl(e.target.value)}
-            placeholder="https://www.facebook.com/SomePublicPage"
+            value={newSourceUrl}
+            onChange={(e) => setNewSourceUrl(e.target.value)}
+            placeholder="Paste Facebook Page/Profile URL (e.g. https://www.facebook.com/SomePublicPage)"
             className="flex-1 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-cyan-500"
           />
           <button
             type="submit"
-            disabled={scraping || Boolean(settings?.fb_photo_scrape_url?.trim())}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/25"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Source URL
+          </button>
+        </form>
+
+        {savedSources.length > 0 ? (
+          <div className="space-y-2 rounded-xl border border-slate-800/80 bg-[#090d16] p-3">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
+              <span>Saved Facebook Sources ({savedSources.length})</span>
+              {settings?.fb_photo_last_run_at && (
+                <span>Last cloud run: {new Date(settings.fb_photo_last_run_at).toLocaleString()}</span>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              {savedSources.map((srcUrl) => (
+                <div
+                  key={srcUrl}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/70 bg-[#0f1623] px-3 py-2 text-xs"
+                >
+                  <span className="truncate font-mono text-slate-200">{srcUrl}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveSourceUrl(srcUrl)}
+                    title="Remove source URL"
+                    className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">
+            No saved Facebook source URLs yet. Add a Page/Profile URL above so it persists across refreshes.
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => void handleCollectSubmit()}
+            disabled={savedSources.length === 0 || scraping || Boolean(settings?.fb_photo_scrape_url?.trim())}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60"
           >
             {scraping || settings?.fb_photo_scrape_url?.trim() ? (
@@ -220,14 +355,14 @@ export function FacebookView({
               ? 'Running in GitHub Cloud...'
               : 'Collect & Clean Photos'}
           </button>
-        </div>
 
-        {settings?.fb_photo_scrape_url && (
-          <p className="text-[11px] text-cyan-300">
-            Running in GitHub Cloud: <code className="text-slate-200">{settings.fb_photo_scrape_url}</code> — LaMa AI cleaning &amp; R2 upload in progress (gallery refreshes automatically when done).
-          </p>
-        )}
-      </form>
+          {settings?.fb_photo_scrape_url && (
+            <p className="text-[11px] text-cyan-300">
+              Running in GitHub Cloud — LaMa AI cleaning &amp; R2 upload in progress (gallery refreshes automatically when done).
+            </p>
+          )}
+        </div>
+      </div>
 
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
         <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
