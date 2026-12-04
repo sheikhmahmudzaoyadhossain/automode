@@ -479,6 +479,100 @@ async def _lock_reel_comments(page) -> bool:
     return True
 
 
+async def _enable_ai_label(page) -> bool:
+    """Locate and turn ON the 'Add AI label' toggle in the Reel settings screen."""
+    try:
+        direct_switch = await _first_visible(
+            page,
+            [
+                'input[role="switch"][aria-label*="AI label" i]',
+                'div[role="switch"][aria-label*="AI label" i]',
+                'input[type="checkbox"][aria-label*="AI label" i]',
+            ],
+            timeout_ms=2500,
+        )
+        if not direct_switch:
+            # Try finding a row containing "Add AI label" with a switch/checkbox inside or clickable to expand
+            row = await _first_visible(
+                page,
+                [
+                    'div[role="button"]:has-text("Add AI label")',
+                    'label:has-text("Add AI label")',
+                    'div:has(> span:text-is("Add AI label"))',
+                    'span:text-is("Add AI label")',
+                ],
+                timeout_ms=2500,
+            )
+            if row:
+                await row.scroll_into_view_if_needed()
+                # Check if a switch/checkbox is inside or adjacent to the row
+                nested = await _first_visible(
+                    page,
+                    [
+                        'div:has-text("Add AI label") input[type="checkbox"]',
+                        'div:has-text("Add AI label") div[role="switch"]',
+                        'div:has-text("Add AI label") input[role="switch"]',
+                    ],
+                    timeout_ms=1200,
+                    use_last=True,
+                )
+                if nested:
+                    direct_switch = nested
+                else:
+                    await row.click()
+                    await _human_delay(0.8, 1.4)
+                    direct_switch = await _first_visible(
+                        page,
+                        [
+                            'input[role="switch"][aria-label*="AI" i]',
+                            'div[role="switch"][aria-label*="AI" i]',
+                            'input[type="checkbox"][aria-label*="AI" i]',
+                            'div[role="dialog"] div[role="switch"]',
+                            'div[role="dialog"] input[type="checkbox"]',
+                        ],
+                        timeout_ms=2500,
+                    )
+
+        if not direct_switch:
+            print("[FB_REELS] [4/6] AI label toggle: not found (skipped)", flush=True)
+            add_log("SCHEDULER", "warn", "AI label toggle not found in Reel settings.")
+            return False
+
+        await direct_switch.scroll_into_view_if_needed()
+        aria_checked = await direct_switch.get_attribute("aria-checked")
+        is_checked = False
+        try:
+            is_checked = await direct_switch.is_checked()
+        except Exception:
+            pass
+
+        if aria_checked != "true" and not is_checked:
+            await direct_switch.click()
+            await _human_delay(0.6, 1.1)
+
+        # If a nested sub-dialog opened with Done/Save, confirm it
+        done_btn = await _first_visible(
+            page,
+            [
+                'div[role="dialog"] div[role="button"]:text-is("Done")',
+                'div[role="dialog"] div[role="button"]:text-is("Save")',
+                'div[role="dialog"] button:text-is("Done")',
+                'div[role="dialog"] button:text-is("Save")',
+            ],
+            timeout_ms=1000,
+        )
+        if done_btn:
+            await done_btn.click()
+            await _human_delay(0.6, 1.0)
+
+        print("[FB_REELS] [4/6] AI label toggle: enabled", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[FB_REELS] [4/6] AI label toggle warning: {exc}", flush=True)
+        add_log("SCHEDULER", "warn", f"AI label toggle warning: {exc}")
+        return False
+
+
 async def _wait_enabled_and_click(page, selectors: list[str], timeout_s: float = 25.0, use_last: bool = False) -> bool:
     """Wait until a matching button is visible AND enabled (aria-disabled != 'true'), then click."""
     deadline = asyncio.get_event_loop().time() + timeout_s
@@ -587,6 +681,9 @@ async def publish_reel_playwright(
         await _human_delay(0.6, 1.0)
         await page.keyboard.press("Escape")
         await _human_delay(0.8, 1.4)
+
+        # 4b. Enable "Add AI label" toggle to avoid unlabeled AI content restriction
+        await _enable_ai_label(page)
 
         # Save pre-publish debug screenshot
         try:
