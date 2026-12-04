@@ -9,6 +9,7 @@ import type {
   FbCollectedPhoto,
   FbReelHistoryItem,
   NavTab,
+  SafePhotoSyncItem,
 } from './types/automation';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
@@ -33,6 +34,7 @@ export function App() {
   const [logs, setLogs] = useState<AutomationLog[]>([]);
   const [fbReelsHistory, setFbReelsHistory] = useState<FbReelHistoryItem[]>([]);
   const [fbCollectedPhotos, setFbCollectedPhotos] = useState<FbCollectedPhoto[]>([]);
+  const [safePhotos, setSafePhotos] = useState<SafePhotoSyncItem[]>([]);
 
   const [running, setRunning] = useState(false);
   const autoUploadCooldownRef = useRef<number>(0);
@@ -70,18 +72,20 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    const [srcRes, qRes, setRes, logRes, fbRes, fbPhotosRes] = await Promise.all([
+    const [srcRes, qRes, setRes, logRes, fbRes, fbPhotosRes, safePhotosRes] = await Promise.all([
       supabase.from('automation_sources').select('*').order('created_at', { ascending: true }),
       supabase.from('automation_queue').select('*').order('created_at', { ascending: false }).limit(200),
       supabase.from('automation_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
       supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
       supabase.from('fb_collected_photos').select('*').order('created_at', { ascending: false }).limit(120),
+      supabase.from('safe_photos_sync').select('*').order('filename', { ascending: true }).limit(250),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
     if (fbRes.data) setFbReelsHistory(fbRes.data as FbReelHistoryItem[]);
     if (fbPhotosRes.data) setFbCollectedPhotos(fbPhotosRes.data as FbCollectedPhoto[]);
+    if (safePhotosRes.data) setSafePhotos(safePhotosRes.data as SafePhotoSyncItem[]);
     if (setRes.data) {
       const loaded = setRes.data as AutomationSettings;
       const storedLocal = localStorage.getItem('automode_last_auto_scan_at');
@@ -534,8 +538,53 @@ export function App() {
             <FacebookView
               settings={settings}
               history={fbReelsHistory}
+              safePhotos={safePhotos}
               collectedPhotos={fbCollectedPhotos}
               onSaveFbSettings={handleSaveSettings}
+              onUploadSafePhotos={async (files) => {
+                if (!session?.access_token || files.length === 0) return;
+                let uploadedCount = 0;
+                for (const file of files) {
+                  const fd = new FormData();
+                  fd.append('file', file);
+                  fd.append('filename', file.name);
+                  const res = await fetch('/api/safe-photos-upload', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${session.access_token}`,
+                    },
+                    body: fd,
+                  });
+                  const data = (await res.json()) as { error?: string };
+                  if (!res.ok) {
+                    showToast(data.error || `Failed to upload ${file.name}`, 'error');
+                  } else {
+                    uploadedCount++;
+                  }
+                }
+                if (uploadedCount > 0) {
+                  showToast(`Uploaded ${uploadedCount} photo(s) to Safe Photos Folder.`, 'success');
+                }
+                await refreshAll();
+              }}
+              onDeleteSafePhoto={async (id) => {
+                if (!session?.access_token) return;
+                const res = await fetch('/api/safe-photos-delete', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                  body: JSON.stringify({ id }),
+                });
+                const data = (await res.json()) as { error?: string };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to delete safe photo', 'error');
+                  return;
+                }
+                setSafePhotos((prev) => prev.filter((p) => p.id !== id));
+                showToast('Removed photo from Safe Photos Folder & R2.', 'success');
+              }}
               onTriggerPhotoScrape={async (urls) => {
                 if (!session?.access_token) return;
                 const res = await fetch('/api/trigger-fb-scrape', {

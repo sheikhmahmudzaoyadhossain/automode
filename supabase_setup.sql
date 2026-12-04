@@ -190,6 +190,16 @@ create table if not exists public.fb_collected_photos (
   created_at timestamptz not null default now()
 );
 
+-- 9. safe_photos_sync (Two-way synced Safe Photos Folder via R2)
+create table if not exists public.safe_photos_sync (
+  id uuid primary key default gen_random_uuid(),
+  filename text unique not null,
+  r2_url text not null,
+  r2_key text not null,
+  file_size integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
 alter table public.fb_reels_history add column if not exists comment_posted boolean not null default false;
 alter table public.fb_reels_history add column if not exists comment_pinned boolean not null default false;
 alter table public.fb_reels_history add column if not exists comments_locked boolean not null default false;
@@ -206,6 +216,7 @@ alter table public.scraped_history enable row level security;
 alter table public.fb_reels_history enable row level security;
 alter table public.short_links enable row level security;
 alter table public.fb_collected_photos enable row level security;
+alter table public.safe_photos_sync enable row level security;
 
 drop policy if exists "Authenticated full access sources" on public.automation_sources;
 create policy "Authenticated full access sources"
@@ -242,6 +253,10 @@ create policy "Public read short_links"
 drop policy if exists "Authenticated full access fb_collected_photos" on public.fb_collected_photos;
 create policy "Authenticated full access fb_collected_photos"
   on public.fb_collected_photos for all to authenticated using (true) with check (true);
+
+drop policy if exists "Authenticated full access safe_photos_sync" on public.safe_photos_sync;
+create policy "Authenticated full access safe_photos_sync"
+  on public.safe_photos_sync for all to authenticated using (true) with check (true);
 
 -- Seed default source
 insert into public.automation_sources (name, url, source_type, auto_scan, scan_interval_minutes, status)

@@ -1,12 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Clock, ExternalLink, Film, ImagePlus, Images, Plus, RefreshCw, Save, Share2, Trash2 } from 'lucide-react';
-import type { AutomationSettings, FbCollectedPhoto, FbReelHistoryItem } from '../types/automation';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { Clock, ExternalLink, Film, FolderSync, ImagePlus, Images, Plus, RefreshCw, Save, Share2, Trash2, UploadCloud } from 'lucide-react';
+import type { AutomationSettings, FbCollectedPhoto, FbReelHistoryItem, SafePhotoSyncItem } from '../types/automation';
 
 interface FacebookViewProps {
   settings: AutomationSettings | null;
   history: FbReelHistoryItem[];
+  safePhotos: SafePhotoSyncItem[];
   collectedPhotos: FbCollectedPhoto[];
   onSaveFbSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
+  onUploadSafePhotos: (files: File[]) => Promise<void>;
+  onDeleteSafePhoto: (id: string) => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
   onDeleteCollectedPhoto: (photoId: string) => Promise<void>;
   onClearAllCollectedPhotos: () => Promise<void>;
@@ -15,8 +18,11 @@ interface FacebookViewProps {
 export function FacebookView({
   settings,
   history,
+  safePhotos,
   collectedPhotos,
   onSaveFbSettings,
+  onUploadSafePhotos,
+  onDeleteSafePhoto,
   onTriggerPhotoScrape,
   onDeleteCollectedPhoto,
   onClearAllCollectedPhotos,
@@ -46,6 +52,38 @@ export function FacebookView({
   const [scraping, setScraping] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [clearingAll, setClearingAll] = useState(false);
+  const [uploadingSafe, setUploadingSafe] = useState(false);
+  const [deletingSafeId, setDeletingSafeId] = useState<string | null>(null);
+  const [dragOverSafe, setDragOverSafe] = useState(false);
+  const safeFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleSafeFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const valid = Array.from(fileList).filter((f) => /\.(jpg|jpeg|png|webp)$/i.test(f.name));
+    if (valid.length === 0) return;
+    setUploadingSafe(true);
+    try {
+      await onUploadSafePhotos(valid);
+    } finally {
+      setUploadingSafe(false);
+      if (safeFileInputRef.current) safeFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSafeDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOverSafe(false);
+    await handleSafeFilesSelected(e.dataTransfer.files);
+  };
+
+  const handleSafeDelete = async (id: string) => {
+    setDeletingSafeId(id);
+    try {
+      await onDeleteSafePhoto(id);
+    } finally {
+      setDeletingSafeId(null);
+    }
+  };
 
   useEffect(() => {
     if (!settings) return;
@@ -233,6 +271,106 @@ export function FacebookView({
           {saving ? 'Saving...' : 'Save Auto-Reels Settings'}
         </button>
       </form>
+
+      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+              <FolderSync className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                Safe Photos Folder ({safePhotos.length})
+              </h3>
+              <p className="text-xs text-slate-400">
+                Two-way synced with <code className="text-slate-300">safe_photos/</code> via Cloudflare R2. Supports paired Bangla &amp; English transforms (<code className="text-slate-300">ভার্সন 1/2</code>, <code className="text-slate-300">_v1/_v2</code>).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={uploadingSafe}
+            onClick={() => safeFileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+          >
+            {uploadingSafe ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <UploadCloud className="h-3.5 w-3.5" />
+            )}
+            {uploadingSafe ? 'Uploading...' : 'Select / Upload Photos'}
+          </button>
+          <input
+            ref={safeFileInputRef}
+            type="file"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp"
+            onChange={(e) => void handleSafeFilesSelected(e.target.files)}
+            className="hidden"
+          />
+        </div>
+
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOverSafe(true);
+          }}
+          onDragLeave={() => setDragOverSafe(false)}
+          onDrop={(e) => void handleSafeDrop(e)}
+          className={`rounded-xl border-2 border-dashed p-5 text-center transition ${
+            dragOverSafe
+              ? 'border-emerald-400 bg-emerald-500/10 text-emerald-200'
+              : 'border-slate-700/80 bg-[#090d16] text-slate-400'
+          }`}
+        >
+          <UploadCloud className="mx-auto mb-2 h-6 w-6 text-emerald-400" />
+          <p className="text-xs font-medium text-slate-200">
+            Drag &amp; drop <code className="text-emerald-300">.jpg</code>, <code className="text-emerald-300">.jpeg</code>, <code className="text-emerald-300">.png</code>, or <code className="text-emerald-300">.webp</code> photos here
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Bangla &amp; English filenames (e.g. <code className="text-slate-300">ছবি 1 - ভার্সন 1.jpg</code>) are preserved and synced to local <code className="text-slate-300">safe_photos/</code>.
+          </p>
+        </div>
+
+        {safePhotos.length === 0 ? (
+          <div className="rounded-xl border border-slate-800/70 bg-[#090d16] px-4 py-6 text-center text-xs text-slate-500">
+            No synced photos yet. Upload above or run <code className="text-slate-300">python worker/sync_safe_photos.py</code> to push local <code className="text-slate-300">safe_photos/</code> files.
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            {safePhotos.map((item) => (
+              <div
+                key={item.id}
+                className="group relative overflow-hidden rounded-xl border border-slate-800 bg-[#090d16]"
+              >
+                <div className="aspect-[4/5] w-full overflow-hidden bg-slate-950">
+                  <img
+                    src={item.r2_url}
+                    alt={item.filename}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-1.5 p-2">
+                  <p className="min-w-0 truncate text-[11px] font-medium text-slate-200" title={item.filename}>
+                    {item.filename}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleSafeDelete(item.id)}
+                    disabled={deletingSafeId === item.id}
+                    title={`Delete ${item.filename}`}
+                    className="shrink-0 rounded-md border border-rose-500/30 bg-rose-500/10 p-1 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -88,6 +88,15 @@ export interface FbCollectedPhoto {
   created_at: string;
 }
 
+export interface SafePhotoSyncItem {
+  id: string;
+  filename: string;
+  r2_url: string;
+  r2_key: string;
+  file_size: number;
+  created_at: string;
+}
+
 export interface FbReelHistoryItem {
   id: string;
   source_key: string;

@@ -36,6 +36,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 from collect_safe_photos import collect_safe_photos, load_manifest
 from reel_maker import BASE_DIR, SAFE_PHOTOS_DIR, create_reel, is_safe_content
+from sync_safe_photos import sync_safe_photos
 
 SESSION_DIR = BASE_DIR / "fb_session"
 ENV_FILE = BASE_DIR / ".env"
@@ -216,6 +217,13 @@ def _find_unposted_safe_photo(posted_keys: set[str]) -> dict | None:
 def pick_next_image(source_mode: str, posted_keys: set[str]) -> dict | None:
     """Return {source_key, local_image_path, cleanup_image, comment_url, image_url}."""
     if source_mode == "safe_photos":
+        try:
+            sync_stats = sync_safe_photos()
+            if any(sync_stats.values()):
+                print(f"[FB_REELS] [2/6] Two-way safe_photos sync: {sync_stats}", flush=True)
+        except Exception as sync_exc:
+            print(f"[FB_REELS] [2/6] safe_photos sync skipped: {sync_exc}", flush=True)
+
         picked = _find_unposted_safe_photo(posted_keys)
         if not picked:
             try:
