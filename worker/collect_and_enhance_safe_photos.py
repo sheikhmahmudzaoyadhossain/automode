@@ -395,22 +395,31 @@ async def _extract_latest_generated_image(page, prev_srcs: set[str], timeout_s: 
         new_srcs = [s for s in candidates if s not in prev_srcs]
         if new_srcs:
             target_src = new_srcs[-1]
-            data_url = await page.evaluate(
-                """async (src) => {
-                    const res = await fetch(src, { credentials: 'include' });
-                    const blob = await res.blob();
-                    return await new Promise((resolve, reject) => {
-                        const r = new FileReader();
-                        r.onloadend = () => resolve(r.result);
-                        r.onerror = reject;
-                        r.readAsDataURL(blob);
-                    });
-                }""",
-                target_src,
-            )
-            if isinstance(data_url, str) and "," in data_url:
-                raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
+            if target_src.startswith("data:") and "," in target_src:
+                raw_bytes = base64.b64decode(target_src.split(",", 1)[1])
                 return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+
+            try:
+                resp = await page.context.request.get(
+                    target_src,
+                    headers={"Referer": "https://gemini.google.com/"},
+                    timeout=30000,
+                )
+                if resp.ok:
+                    raw_bytes = await resp.body()
+                    if len(raw_bytes) > 1024:
+                        return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+            except Exception:
+                pass
+
+            # Fallback: capture the rendered image element directly
+            try:
+                img_loc = page.locator(f'img[src="{target_src}"]').last
+                if await img_loc.is_visible(timeout=2000):
+                    shot_bytes = await img_loc.screenshot()
+                    return Image.open(io.BytesIO(shot_bytes)).convert("RGB")
+            except Exception:
+                pass
     raise RuntimeError("Timed out waiting for Gemini Web generated image.")
 
 
@@ -521,7 +530,14 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 2, cli
                     continue
 
                 try:
-                    req = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
+                    req = urllib.request.Request(
+                        img_url,
+                        headers={
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                            "Referer": "https://www.facebook.com/",
+                            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                        },
+                    )
                     with urllib.request.urlopen(req, timeout=20) as resp:
                         raw_bytes = resp.read()
                     if len(raw_bytes) < 8192:
