@@ -515,7 +515,9 @@ async def publish_reel_playwright(
         await caption_box.wait_for(state="visible", timeout=15000)
         await caption_box.click()
         await caption_box.fill(caption)
-        await _human_delay(1.2, 2.0)
+        await _human_delay(0.6, 1.0)
+        await page.keyboard.press("Escape")
+        await _human_delay(0.8, 1.4)
 
         # Save pre-publish debug screenshot
         try:
@@ -523,14 +525,18 @@ async def publish_reel_playwright(
         except Exception:
             pass
 
-        # 5. Wait until Publish/Share is enabled, click it, and wait up to 25s for redirect/confirmation
-        print("[FB_REELS] [4/6] Waiting for Publish/Share button to be enabled...", flush=True)
+        # 5. Wait until exact Post / Publish / Share button is enabled, click it, and wait up to 25s
+        print("[FB_REELS] [4/6] Waiting for exact Post/Publish/Share button to be enabled...", flush=True)
         pub_clicked = await _wait_enabled_and_click(
             page,
             [
-                'div[role="button"]:has-text("Publish")',
-                'div[role="button"]:has-text("Share")',
-                'button:has-text("Publish")',
+                'div[role="button"]:text-is("Post")',
+                'button:text-is("Post")',
+                'div[role="button"][aria-label="Post"]',
+                'div[role="button"]:text-is("Publish")',
+                'button:text-is("Publish")',
+                'div[role="button"]:text-is("Share")',
+                'button:text-is("Share")',
             ],
             timeout_s=25.0,
             use_last=True,
@@ -541,14 +547,17 @@ async def publish_reel_playwright(
             except Exception:
                 pass
             await context.close()
-            raise RuntimeError("Publish/Share button never became enabled in Reels Composer.")
+            raise RuntimeError("Post/Publish/Share button never became enabled in Reels Composer.")
 
-        print("[FB_REELS] [4/6] Publish clicked; waiting up to 25s for confirmation/redirect...", flush=True)
+        print("[FB_REELS] [4/6] Post clicked; waiting up to 25s for dialog close/redirect...", flush=True)
         for _ in range(25):
             await asyncio.sleep(1)
             if "/reels/create" not in page.url:
                 break
             try:
+                settings_open = await page.locator(':text-is("Reel settings")').first.is_visible(timeout=400)
+                if not settings_open:
+                    break
                 body_txt = (await page.locator("body").inner_text(timeout=500)).lower()
                 if any(k in body_txt for k in ("your reel is being processed", "your reel was published", "reel shared")):
                     break
