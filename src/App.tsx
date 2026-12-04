@@ -580,6 +580,22 @@ export function App() {
                 setSafePhotos((prev) => prev.filter((p) => p.id !== id));
                 showToast('Removed photo from Safe Photos Folder & R2.', 'success');
               }}
+              onSyncSafePhotos={async () => {
+                if (!session?.access_token) return;
+                const res = await fetch('/api/safe-photos-sync', {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                });
+                const data = (await res.json()) as { error?: string; count?: number };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to sync Safe Photos Folder', 'error');
+                  return;
+                }
+                await refreshAll();
+                showToast(`Safe Photos synced (${data.count ?? 0} files).`, 'success');
+              }}
               onTriggerPhotoScrape={async (urls) => {
                 if (!session?.access_token) return;
                 const res = await fetch('/api/trigger-fb-scrape', {
@@ -588,14 +604,22 @@ export function App() {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${session.access_token}`,
                   },
-                  body: JSON.stringify({ urls, limit: '10' }),
+                  body: JSON.stringify({ urls, limit: '2' }),
                 });
-                const data = (await res.json()) as { error?: string };
+                const data = (await res.json()) as {
+                  error?: string;
+                  dispatchedCloud?: boolean;
+                };
                 if (!res.ok) {
-                  showToast(data.error || 'Failed to dispatch GitHub Cloud workflow', 'error');
+                  showToast(data.error || 'Failed to trigger Collect & Send', 'error');
                   return;
                 }
-                showToast('Running Collect & Send in GitHub Cloud!', 'success');
+                showToast(
+                  data.dispatchedCloud
+                    ? 'Collect & Send started in Cloud & queued for PC!'
+                    : 'Collect & Send queued for active PC worker!',
+                  'success'
+                );
                 await refreshAll();
               }}
             />

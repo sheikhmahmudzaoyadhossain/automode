@@ -24,7 +24,7 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
       urls?: string[];
       limit?: string | number;
     };
-    const limit = String(body.limit || '10').trim() || '10';
+    const limit = String(body.limit || '2').trim() || '2';
 
     let targetUrls: string[] = [];
     if (Array.isArray(body.urls) && body.urls.length > 0) {
@@ -44,63 +44,56 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
       return jsonResponse({ error: 'Add at least one Facebook Page URL first.' }, 400);
     }
 
-    const ghToken = (context.env.GITHUB_TOKEN || context.env.GH_TOKEN || '').trim();
-    const ghRepo = (context.env.GITHUB_REPO || 'sheikhmahmudzaoyadhossain/automode').trim();
-    const ghRef = (context.env.GITHUB_REF || 'main').trim();
-
-    if (!ghToken) {
-      return jsonResponse(
-        { error: 'GITHUB_TOKEN is not configured in Cloudflare Pages environment variables.' },
-        400
-      );
-    }
-
     const joined = targetUrls.join(',');
     await sbFetch(context.env, 'automation_settings?id=eq.1', {
       method: 'PATCH',
       body: JSON.stringify({ fb_photo_scrape_url: joined }),
     });
 
-    const ghRes = await fetch(
-      `https://api.github.com/repos/${ghRepo}/actions/workflows/gemini-safe-photos.yml/dispatches`,
-      {
-        method: 'POST',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${ghToken}`,
-          'User-Agent': 'AutoMode-Cloud-Trigger/1.0',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ref: ghRef,
-          inputs: {
-            target_urls: joined,
-            limit,
-          },
-        }),
-      }
-    );
+    const ghToken = (context.env.GITHUB_TOKEN || context.env.GH_TOKEN || '').trim();
+    const ghRepo = (context.env.GITHUB_REPO || 'sheikhmahmudzaoyadhossain/automode').trim();
+    const ghRef = (context.env.GITHUB_REF || 'main').trim();
 
-    if (!ghRes.ok) {
-      const errText = await ghRes.text();
-      await sbFetch(context.env, 'automation_settings?id=eq.1', {
-        method: 'PATCH',
-        body: JSON.stringify({ fb_photo_scrape_url: '' }),
-      }).catch(() => undefined);
-      return jsonResponse(
-        { error: `GitHub Actions dispatch failed (${ghRes.status}): ${errText}` },
-        502
+    let dispatchedCloud = false;
+    if (ghToken) {
+      const ghRes = await fetch(
+        `https://api.github.com/repos/${ghRepo}/actions/workflows/gemini-safe-photos.yml/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${ghToken}`,
+            'User-Agent': 'AutoMode-Cloud-Trigger/1.0',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            ref: ghRef,
+            inputs: {
+              target_urls: joined,
+              limit,
+            },
+          }),
+        }
       );
+      dispatchedCloud = ghRes.ok;
     }
 
     await addLog(
       context.env,
       'SCHEDULER',
       'info',
-      `Dispatched Collect & Send (Gemini 2-Version Cloud) for ${targetUrls.length} source(s) (limit=${limit}).`
+      dispatchedCloud
+        ? `Collect & Send dispatched (Cloud + PC queue) for ${targetUrls.length} source(s) (limit=${limit}).`
+        : `Collect & Send queued in Supabase for ${targetUrls.length} source(s) (waiting for active PC worker).`
     );
 
-    return jsonResponse({ ok: true, targetUrls, limit });
+    return jsonResponse({
+      ok: true,
+      targetUrls,
+      limit,
+      dispatchedCloud,
+      queuedForWorker: true,
+    });
   } catch (err) {
     return jsonResponse(
       { error: err instanceof Error ? err.message : String(err) },

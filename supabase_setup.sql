@@ -87,6 +87,7 @@ alter table public.automation_settings add column if not exists fb_photo_sources
 alter table public.automation_settings add column if not exists fb_photo_auto_enabled boolean not null default false;
 alter table public.automation_settings add column if not exists fb_photo_interval_hours integer not null default 6;
 alter table public.automation_settings add column if not exists fb_photo_last_run_at timestamptz;
+alter table public.automation_settings add column if not exists safe_photos_sync_requested boolean not null default false;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;

@@ -9,6 +9,7 @@ interface FacebookViewProps {
   onSaveFbSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
   onUploadSafePhotos: (files: File[]) => Promise<void>;
   onDeleteSafePhoto: (id: string) => Promise<void>;
+  onSyncSafePhotos: () => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
 }
 
@@ -19,6 +20,7 @@ export function FacebookView({
   onSaveFbSettings,
   onUploadSafePhotos,
   onDeleteSafePhoto,
+  onSyncSafePhotos,
   onTriggerPhotoScrape,
 }: FacebookViewProps) {
   const [enabled, setEnabled] = useState(settings?.fb_reels_enabled ?? false);
@@ -45,6 +47,7 @@ export function FacebookView({
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scraping, setScraping] = useState(false);
   const [uploadingSafe, setUploadingSafe] = useState(false);
+  const [syncingSafe, setSyncingSafe] = useState(false);
   const [deletingSafeId, setDeletingSafeId] = useState<string | null>(null);
   const [dragOverSafe, setDragOverSafe] = useState(false);
   const safeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -74,6 +77,15 @@ export function FacebookView({
       await onDeleteSafePhoto(id);
     } finally {
       setDeletingSafeId(null);
+    }
+  };
+
+  const handleSafeSync = async () => {
+    setSyncingSafe(true);
+    try {
+      await onSyncSafePhotos();
+    } finally {
+      setSyncingSafe(false);
     }
   };
 
@@ -261,19 +273,31 @@ export function FacebookView({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={uploadingSafe}
-            onClick={() => safeFileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-          >
-            {uploadingSafe ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <UploadCloud className="h-3.5 w-3.5" />
-            )}
-            {uploadingSafe ? 'Uploading...' : 'Select / Upload Photos'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingSafe}
+              onClick={() => void handleSafeSync()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#090d16] px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingSafe ? 'animate-spin text-emerald-400' : ''}`} />
+              {syncingSafe ? 'Syncing...' : 'Sync'}
+            </button>
+
+            <button
+              type="button"
+              disabled={uploadingSafe}
+              onClick={() => safeFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+            >
+              {uploadingSafe ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <UploadCloud className="h-3.5 w-3.5" />
+              )}
+              {uploadingSafe ? 'Uploading...' : 'Select / Upload Photos'}
+            </button>
+          </div>
           <input
             ref={safeFileInputRef}
             type="file"

@@ -713,6 +713,51 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 2, cli
     return total_pairs_created
 
 
+async def watch_loop(limit: int = 2, cli_mode: str | None = None):
+    """Poll Supabase for mobile/desktop Collect & Send jobs and Safe Photos Sync requests."""
+    print(f"[WATCH] Listening for Collect & Send and Safe Photos Sync triggers (limit={limit})...", flush=True)
+    while True:
+        try:
+            rows = sb_fetch("automation_settings?id=eq.1&limit=1") or []
+            settings = rows[0] if rows else {}
+
+            if settings.get("safe_photos_sync_requested"):
+                try:
+                    stats = sync_safe_photos()
+                    add_log("success", f"Local safe_photos/ two-way sync complete: {stats}")
+                except Exception as sync_exc:
+                    add_log("warn", f"Local safe_photos/ sync warning: {sync_exc}")
+                finally:
+                    try:
+                        sb_fetch("automation_settings?id=eq.1", "PATCH", {"safe_photos_sync_requested": False})
+                    except Exception:
+                        pass
+
+            pending_raw = (settings.get("fb_photo_scrape_url") or "").strip()
+            if pending_raw:
+                urls = [u.strip() for u in pending_raw.replace("\n", ",").split(",") if u.strip()]
+                if urls:
+                    print(f"[WATCH] Picked up Collect & Send job for {len(urls)} source(s)...", flush=True)
+                    try:
+                        await collect_and_enhance(urls, limit_per_page=limit, cli_mode=cli_mode)
+                        sb_fetch(
+                            "automation_settings?id=eq.1",
+                            "PATCH",
+                            {"fb_photo_last_run_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+                        )
+                    except Exception as job_exc:
+                        add_log("error", f"Collect & Send (PC worker) failed: {job_exc}")
+                    finally:
+                        try:
+                            sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
+                        except Exception:
+                            pass
+        except Exception as poll_exc:
+            print(f"[WATCH] Poll warning: {poll_exc}", flush=True)
+
+        await asyncio.sleep(5)
+
+
 async def main():
     if "--login" in sys.argv:
         from playwright.async_api import async_playwright
@@ -734,6 +779,10 @@ async def main():
         if idx + 1 < len(sys.argv):
             cli_mode = sys.argv[idx + 1].strip().lower()
 
+    if "--watch" in sys.argv:
+        await watch_loop(limit=limit, cli_mode=cli_mode)
+        return
+
     cli_urls: list[str] = []
     if "--urls" in sys.argv:
         idx = sys.argv.index("--urls")
@@ -748,6 +797,10 @@ async def main():
         return
 
     urls = cli_urls
+    if not urls:
+        pending = (settings.get("fb_photo_scrape_url") or "").strip()
+        if pending:
+            urls = [u.strip() for u in pending.replace("\n", ",").split(",") if u.strip()]
     if not urls:
         saved = settings.get("fb_photo_sources") or []
         if isinstance(saved, list):
