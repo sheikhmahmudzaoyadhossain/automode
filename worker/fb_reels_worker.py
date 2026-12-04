@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import secrets
 import string
 import sys
@@ -241,8 +242,9 @@ async def _first_visible(root, selectors: list[str], timeout_ms: int = 3500, use
 
 
 async def _post_first_comment(page, target_url: str) -> bool:
-    """Open comment drawer if needed and post the Page's first comment with Bangla CTA + link."""
+    """Open comment drawer if needed, post Safe-Bridge link, and confirm it appears in DOM."""
     comment_selectors = [
+        'div[role="textbox"][contenteditable="true"][aria-label*="Comment as" i]',
         'div[role="textbox"][contenteditable="true"][aria-label*="comment" i]',
         'div[role="textbox"][contenteditable="true"][aria-label*="Write a comment" i]',
         'div[role="textbox"][contenteditable="true"]',
@@ -256,11 +258,11 @@ async def _post_first_comment(page, target_url: str) -> bool:
                 'div[role="button"][aria-label*="কমেন্ট"]',
                 'span:has-text("Comment")',
             ],
-            timeout_ms=4000,
+            timeout_ms=4500,
         )
         if comment_icon:
             await comment_icon.click()
-            await _human_delay(1.5, 2.5)
+            await _human_delay(1.8, 2.8)
             comment_box = await _first_visible(page, comment_selectors, timeout_ms=6000)
 
     if not comment_box:
@@ -269,15 +271,26 @@ async def _post_first_comment(page, target_url: str) -> bool:
 
     await comment_box.click()
     await _human_delay(0.6, 1.1)
-    await comment_box.type("🔥 ফুল ভিডিওটি দেখার জন্য নিচের ওয়েবসাইট লিংকে ক্লিক করুন 👇", delay=25)
-    await page.keyboard.press("Shift+Enter")
-    await _human_delay(0.3, 0.6)
+    await comment_box.type("🔥 ফুল ভিডিও লিংক 👇 ", delay=25)
     await comment_box.type(target_url, delay=20)
     await _human_delay(0.7, 1.2)
     await comment_box.press("Enter")
-    await _human_delay(3.0, 4.5)
-    add_log("SCHEDULER", "success", f"comment_posted: {target_url}")
-    return True
+    await asyncio.sleep(4)
+
+    confirmed = False
+    try:
+        confirmed = await page.locator(f'div[role="article"]:has-text("{target_url}")').first.is_visible(timeout=3000)
+        if not confirmed:
+            body_txt = await page.locator("body").inner_text(timeout=1500)
+            confirmed = target_url in body_txt
+    except Exception:
+        pass
+
+    if confirmed:
+        add_log("SCHEDULER", "success", f"comment_posted: confirmed in DOM ({target_url})")
+    else:
+        add_log("SCHEDULER", "warn", f"comment_posted: submitted but not confirmed in DOM ({target_url})")
+    return confirmed
 
 
 async def _pin_first_comment(page, target_url: str) -> bool:
@@ -569,23 +582,29 @@ async def publish_reel_playwright(
         except Exception:
             pass
 
-        # Wait 16s after confirmed publish so Facebook indexes the Reel on /reels/
-        print("[FB_REELS] [5/6] Waiting 16s for Reel indexing before opening /reels/...", flush=True)
-        await asyncio.sleep(16)
+        # Wait 19s after confirmed publish so Facebook indexes the Reel on /reels/
+        print("[FB_REELS] [5/6] Waiting 19s for Reel indexing before opening /reels/...", flush=True)
+        await asyncio.sleep(19)
 
-        # 6. Open newly published Reel and run post-publish steps in exact order
+        # 6. Open newly published Reel (must match numeric /reel/<id>, never /reel/?s=tab)
         print(f"[FB_REELS] [5/6] Opening {page_url.rstrip('/')}/reels/ for first comment...", flush=True)
         try:
             await page.goto(f"{page_url.rstrip('/')}/reels/", wait_until="domcontentloaded", timeout=30000)
             await _human_delay(3.5, 5.0)
-            first_reel = page.locator('a[href*="/reel/"]').first
-            if await first_reel.is_visible(timeout=8000):
-                href = await first_reel.get_attribute("href")
-                if href:
-                    reel_url = href if href.startswith("http") else f"https://www.facebook.com{href}"
-                    result["reel_url"] = reel_url
-                    await page.goto(reel_url, wait_until="domcontentloaded", timeout=30000)
-                    await _human_delay(3.0, 4.5)
+            reel_hrefs = await page.evaluate(
+                """() => Array.from(document.querySelectorAll('a[href*="/reel/"]'))
+                    .map(a => a.getAttribute('href') || '')"""
+            )
+            numeric_href = next((h for h in reel_hrefs if re.search(r"/reel/\d{6,}", h)), None)
+            if numeric_href:
+                reel_url = numeric_href if numeric_href.startswith("http") else f"https://www.facebook.com{numeric_href}"
+                await page.goto(reel_url, wait_until="domcontentloaded", timeout=30000)
+                await _human_delay(3.0, 4.5)
+
+                if re.search(r"/reel/\d{6,}", page.url):
+                    clean_reel_url = page.url.split("?")[0]
+                    result["reel_url"] = clean_reel_url
+                    print(f"[FB_REELS] [5/6] Opened numeric Reel URL: {clean_reel_url}", flush=True)
 
                     # Step 1: Post First Comment
                     result["comment_posted"] = await _post_first_comment(page, target_url)
@@ -596,8 +615,10 @@ async def publish_reel_playwright(
 
                     # Step 3: Lock Comments (Only Page Admin / Mentioned Profiles)
                     result["comments_locked"] = await _lock_reel_comments(page)
+                else:
+                    add_log("SCHEDULER", "warn", f"Post-publish: navigated URL lacks numeric Reel ID ({page.url}).")
             else:
-                add_log("SCHEDULER", "warn", "Post-publish: newly published Reel link not found on /reels/ tab.")
+                add_log("SCHEDULER", "warn", "Post-publish: no numeric /reel/<id> card found on /reels/ tab.")
         except Exception as post_exc:
             add_log("SCHEDULER", "warn", f"Post-publish automation partial error: {post_exc}")
 
