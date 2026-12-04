@@ -65,3 +65,22 @@ jobs:
           else
             python worker/collect_and_enhance_safe_photos.py --limit "${{ inputs.limit || '5' }}"
           fi
+
+      - name: Clear queue & log on workflow failure
+        if: failure()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            curl -fsS -X PATCH "${SUPABASE_URL%/}/rest/v1/automation_settings?id=eq.1" \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"fb_photo_scrape_url":""}' || true
+            curl -fsS -X POST "${SUPABASE_URL%/}/rest/v1/automation_logs" \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"stage":"SCHEDULER","level":"error","message":"Gemini Safe-Photos workflow failed — check GitHub Actions logs."}' || true
+          fi

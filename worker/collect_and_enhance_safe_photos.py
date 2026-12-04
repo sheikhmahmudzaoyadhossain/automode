@@ -303,13 +303,22 @@ async def main():
         print("No Facebook Page URLs provided (--urls) or saved in fb_photo_sources.", flush=True)
         return
 
-    await collect_and_enhance(urls, limit_per_page=limit)
-    if "--cron" in sys.argv:
-        sb_fetch(
-            "automation_settings?id=eq.1",
-            "PATCH",
-            {"fb_photo_last_run_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
-        )
+    try:
+        await collect_and_enhance(urls, limit_per_page=limit)
+        if "--cron" in sys.argv:
+            sb_fetch(
+                "automation_settings?id=eq.1",
+                "PATCH",
+                {"fb_photo_last_run_at": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+            )
+    except Exception as exc:
+        add_log("error", f"Collect & Send (Gemini) failed: {exc}")
+        raise
+    finally:
+        try:
+            sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

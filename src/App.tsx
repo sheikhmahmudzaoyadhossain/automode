@@ -6,7 +6,6 @@ import type {
   AutomationQueueItem,
   AutomationSettings,
   AutomationSource,
-  FbCollectedPhoto,
   FbReelHistoryItem,
   NavTab,
   SafePhotoSyncItem,
@@ -33,7 +32,6 @@ export function App() {
   const [settings, setSettings] = useState<AutomationSettings | null>(null);
   const [logs, setLogs] = useState<AutomationLog[]>([]);
   const [fbReelsHistory, setFbReelsHistory] = useState<FbReelHistoryItem[]>([]);
-  const [fbCollectedPhotos, setFbCollectedPhotos] = useState<FbCollectedPhoto[]>([]);
   const [safePhotos, setSafePhotos] = useState<SafePhotoSyncItem[]>([]);
 
   const [running, setRunning] = useState(false);
@@ -72,19 +70,17 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    const [srcRes, qRes, setRes, logRes, fbRes, fbPhotosRes, safePhotosRes] = await Promise.all([
+    const [srcRes, qRes, setRes, logRes, fbRes, safePhotosRes] = await Promise.all([
       supabase.from('automation_sources').select('*').order('created_at', { ascending: true }),
       supabase.from('automation_queue').select('*').order('created_at', { ascending: false }).limit(200),
       supabase.from('automation_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
       supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
-      supabase.from('fb_collected_photos').select('*').order('created_at', { ascending: false }).limit(120),
       supabase.from('safe_photos_sync').select('*').order('filename', { ascending: true }).limit(250),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
     if (fbRes.data) setFbReelsHistory(fbRes.data as FbReelHistoryItem[]);
-    if (fbPhotosRes.data) setFbCollectedPhotos(fbPhotosRes.data as FbCollectedPhoto[]);
     if (safePhotosRes.data) setSafePhotos(safePhotosRes.data as SafePhotoSyncItem[]);
     if (setRes.data) {
       const loaded = setRes.data as AutomationSettings;
@@ -539,7 +535,6 @@ export function App() {
               settings={settings}
               history={fbReelsHistory}
               safePhotos={safePhotos}
-              collectedPhotos={fbCollectedPhotos}
               onSaveFbSettings={handleSaveSettings}
               onUploadSafePhotos={async (files) => {
                 if (!session?.access_token || files.length === 0) return;
@@ -600,44 +595,8 @@ export function App() {
                   showToast(data.error || 'Failed to dispatch GitHub Cloud workflow', 'error');
                   return;
                 }
-                showToast('Running photo collector in GitHub Cloud!', 'success');
+                showToast('Running Collect & Send in GitHub Cloud!', 'success');
                 await refreshAll();
-              }}
-              onDeleteCollectedPhoto={async (photoId) => {
-                if (!session?.access_token) return;
-                const res = await fetch('/api/delete-fb-photo', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${session.access_token}`,
-                  },
-                  body: JSON.stringify({ photoId }),
-                });
-                const data = (await res.json()) as { error?: string };
-                if (!res.ok) {
-                  showToast(data.error || 'Failed to delete photo from R2', 'error');
-                  return;
-                }
-                setFbCollectedPhotos((prev) => prev.filter((p) => p.id !== photoId));
-                showToast('Photo deleted from Cloudflare R2 & gallery.', 'success');
-              }}
-              onClearAllCollectedPhotos={async () => {
-                if (!session?.access_token) return;
-                const res = await fetch('/api/delete-fb-photo', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${session.access_token}`,
-                  },
-                  body: JSON.stringify({ clearAll: true }),
-                });
-                const data = (await res.json()) as { error?: string; clearedCount?: number };
-                if (!res.ok) {
-                  showToast(data.error || 'Failed to clear R2 gallery', 'error');
-                  return;
-                }
-                setFbCollectedPhotos([]);
-                showToast(`Cleared ${data.clearedCount ?? 0} photos from R2 & gallery.`, 'success');
               }}
             />
           )}

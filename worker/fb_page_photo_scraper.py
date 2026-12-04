@@ -24,35 +24,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from collect_safe_photos import _load_env, enhance_to_hd
+from collect_safe_photos import _load_env
 from reel_maker import BASE_DIR
-
-_OCR_ENGINE = None
-_LAMA_ENGINE = None
-_LAMA_CHECKED = False
-
-
-def _get_ocr():
-    global _OCR_ENGINE
-    if _OCR_ENGINE is None:
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-            _OCR_ENGINE = RapidOCR()
-        except Exception:
-            _OCR_ENGINE = False
-    return _OCR_ENGINE if _OCR_ENGINE is not False else None
-
-
-def _get_lama():
-    global _LAMA_ENGINE, _LAMA_CHECKED
-    if not _LAMA_CHECKED:
-        _LAMA_CHECKED = True
-        try:
-            from simple_lama_inpainting import SimpleLama
-            _LAMA_ENGINE = SimpleLama()
-        except Exception:
-            _LAMA_ENGINE = None
-    return _LAMA_ENGINE
 
 
 def compute_dhash(pil_img: Image.Image, hash_size: int = 8) -> str:
@@ -66,155 +39,6 @@ def compute_dhash(pil_img: Image.Image, hash_size: int = 8) -> str:
             bits.append("1" if pixels[row_start + col] > pixels[row_start + col + 1] else "0")
     hex_str = f"{int(''.join(bits), 2):0{hash_size * 2}x}"
     return f"dhash_{hex_str}"
-
-
-def erase_text_and_emojis(pil_img: Image.Image) -> Image.Image | None:
-    """
-    Multi-signal overlay mask + AI LaMa inpainting:
-      - Protects detected faces (Haar cascade exclusion zone)
-      - Top Banner Zone (top 14%): bright/neon/high-contrast text strokes
-      - Bottom Overlay Zone (bottom 34%): HSV saturation + Canny edges + morphological closing + RapidOCR
-      - Dilates mask 15px and reconstructs background via SimpleLama (fallback: cv2.INPAINT_NS)
-    Returns None if the image is a pure graphic/text banner.
-    """
-    try:
-        import cv2
-        import numpy as np
-    except Exception:
-        return pil_img
-
-    rgb = np.array(pil_img.convert("RGB"))
-    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    h, w = bgr.shape[:2]
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-
-    # 1. Tightened face exclusion mask (eyes/nose/mouth center only — no upward forehead padding)
-    face_mask = np.zeros((h, w), dtype=np.uint8)
-    try:
-        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        face_cascade = cv2.CascadeClassifier(cascade_path)
-        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
-        for (fx, fy, fw, fh) in faces:
-            x1 = max(0, fx + int(fw * 0.10))
-            y1 = max(0, fy + int(fh * 0.14))
-            x2 = min(w, fx + int(fw * 0.90))
-            y2 = min(h, fy + int(fh * 0.92))
-            if x2 > x1 and y2 > y1:
-                cv2.rectangle(face_mask, (x1, y1), (x2, y2), 255, -1)
-    except Exception:
-        pass
-
-    top_banner_end = int(h * 0.24)
-    bot_zone_start = int(h * 0.66)  # bottom 34%
-    inpaint_mask = np.zeros((h, w), dtype=np.uint8)
-
-    # 2. RapidOCR text detection + pure-text-banner guard
-    ocr = _get_ocr()
-    center_text_area = 0
-    if ocr is not None:
-        try:
-            result, _ = ocr(bgr)
-            if result:
-                for item in result:
-                    box = np.array(item[0], dtype=np.int32)
-                    cy = float(np.mean(box[:, 1]))
-                    _, _, bw, bh = cv2.boundingRect(box)
-                    if top_banner_end <= cy <= bot_zone_start:
-                        center_text_area += bw * bh
-                    if cy < int(h * 0.28) or cy > int(h * 0.60):
-                        cv2.fillPoly(inpaint_mask, [box], 255)
-        except Exception:
-            pass
-
-    center_area = max(1, w * max(1, bot_zone_start - top_banner_end))
-    if center_text_area / center_area > 0.35:
-        return None
-
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    edges = cv2.Canny(gray, 80, 200)
-
-    # 3. Top Text Zone (top 24%): bright/high-contrast/neon/outlined text strokes (2023, 26, ME IN 2026)
-    top_zone = np.zeros((h, w), dtype=np.uint8)
-    top_zone[:top_banner_end, :] = 255
-    top_sat = ((hsv[:, :, 1] > 95) & (hsv[:, :, 2] > 120)).astype(np.uint8) * 255
-    top_bright = ((hsv[:, :, 1] < 70) & (hsv[:, :, 2] > 205)).astype(np.uint8) * 255
-    top_edges = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3)))
-    top_signal = cv2.bitwise_and(cv2.bitwise_or(cv2.bitwise_or(top_sat, top_bright), top_edges), top_zone)
-    top_closed = cv2.morphologyEx(top_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 9)))
-    num_top, lbl_top, st_top, _ = cv2.connectedComponentsWithStats(top_closed, connectivity=8)
-    for lbl in range(1, num_top):
-        area = st_top[lbl, cv2.CC_STAT_AREA]
-        if area >= max(50, int(w * h * 0.00018)):
-            inpaint_mask[lbl_top == lbl] = 255
-
-    # 4. Bottom Overlay Zone (bottom 34%): HSV saturation + Canny edges + morphological closing (Bangla text)
-    bot_zone = np.zeros((h, w), dtype=np.uint8)
-    bot_zone[bot_zone_start:, :] = 255
-    bot_sat = ((hsv[:, :, 1] > 115) & (hsv[:, :, 2] > 130)).astype(np.uint8) * 255
-    bot_bright = ((hsv[:, :, 1] < 55) & (hsv[:, :, 2] > 220)).astype(np.uint8) * 255
-    bot_color = cv2.bitwise_or(bot_sat, bot_bright)
-    bot_edge_dense = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5)))
-    bot_combined = cv2.bitwise_and(cv2.bitwise_and(bot_color, bot_edge_dense), bot_zone)
-    bot_vivid = cv2.bitwise_and(((hsv[:, :, 1] > 155) & (hsv[:, :, 2] > 150)).astype(np.uint8) * 255, bot_zone)
-    bot_signal = cv2.bitwise_or(bot_combined, bot_vivid)
-    bot_closed = cv2.morphologyEx(bot_signal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (21, 11)))
-
-    num_bot, lbl_bot, st_bot, _ = cv2.connectedComponentsWithStats(bot_closed, connectivity=8)
-    min_bot_blob = max(80, int(w * h * 0.00025))
-    max_bot_blob = int(w * h * 0.14)
-    for lbl in range(1, num_bot):
-        area = st_bot[lbl, cv2.CC_STAT_AREA]
-        if min_bot_blob <= area <= max_bot_blob:
-            inpaint_mask[lbl_bot == lbl] = 255
-
-    # 5. Mid-Bottom Floating Emoji Zone (50%-95% height): compact saturated circular blobs (blue/yellow/orange)
-    emoji_zone = np.zeros((h, w), dtype=np.uint8)
-    emoji_zone[int(h * 0.50):int(h * 0.95), :] = 255
-    emoji_hsv = ((hsv[:, :, 1] > 115) & (hsv[:, :, 2] > 110)).astype(np.uint8) * 255
-    emoji_cand = cv2.bitwise_and(emoji_hsv, emoji_zone)
-    emoji_cand = cv2.bitwise_and(emoji_cand, cv2.bitwise_not(face_mask))
-    emoji_cand = cv2.morphologyEx(emoji_cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
-    contours, _ = cv2.findContours(emoji_cand, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    min_emoji_area = max(120, int(w * h * 0.0003))
-    max_emoji_area = int(w * h * 0.025)
-    for cnt in contours:
-        area = cv2.contourArea(cnt)
-        if not (min_emoji_area <= area <= max_emoji_area):
-            continue
-        perim = cv2.arcLength(cnt, True)
-        if perim <= 0:
-            continue
-        circularity = (4.0 * 3.14159265 * area) / (perim * perim)
-        _, _, cw, ch = cv2.boundingRect(cnt)
-        aspect = cw / max(1, ch)
-        if circularity >= 0.42 and 0.6 <= aspect <= 1.65:
-            cv2.drawContours(inpaint_mask, [cnt], -1, 255, -1)
-
-    # Protect faces
-    inpaint_mask = cv2.bitwise_and(inpaint_mask, cv2.bitwise_not(face_mask))
-    if np.count_nonzero(inpaint_mask) == 0:
-        return pil_img
-
-    # 6. Dilate combined mask (16px) so outlines & drop shadows are 100% covered
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
-    dilated_mask = cv2.dilate(inpaint_mask, kernel, iterations=1)
-    dilated_mask = cv2.bitwise_and(dilated_mask, cv2.bitwise_not(face_mask))
-
-    # 6. True AI LaMa Inpainting (fallback to cv2.INPAINT_NS)
-    lama = _get_lama()
-    if lama is not None:
-        try:
-            mask_pil = Image.fromarray(dilated_mask, mode="L")
-            inpainted = lama(pil_img.convert("RGB"), mask_pil)
-            if inpainted.size != (w, h):
-                inpainted = inpainted.crop((0, 0, w, h))
-            return inpainted
-        except Exception:
-            pass
-
-    inpainted_bgr = cv2.inpaint(bgr, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
-    inpainted_rgb = cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)
-    return Image.fromarray(inpainted_rgb)
 
 SESSION_DIR = BASE_DIR / "fb_session"
 ENV = _load_env()
@@ -479,73 +303,10 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
 
 
 async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
-    settings_rows = sb_fetch("automation_settings?id=eq.1&limit=1")
-    if not settings_rows:
-        raise RuntimeError("automation_settings (id=1) not found.")
-    settings = settings_rows[0]
+    """Deprecated local cleaner path — forwards directly to Gemini 2-version collector."""
+    from collect_and_enhance_safe_photos import collect_and_enhance
 
-    existing_rows = sb_fetch("fb_collected_photos?select=source_hash") or []
-    existing_hashes = {r["source_hash"] for r in existing_rows}
-
-    add_log("info", f"Cloud scraper opening {page_url}...")
-    candidates = await scrape_facebook_page_photos(page_url, limit=limit)
-    add_log("info", f"Cloud scraper opened {page_url}, found {len(candidates)} images")
-    uploaded_count = 0
-
-    for item in candidates:
-        if uploaded_count >= limit:
-            break
-        img_url = item["url"]
-        stable_path = img_url.split("?")[0]
-
-        try:
-            req = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                raw_bytes = resp.read()
-            if len(raw_bytes) < 8192:
-                continue
-
-            with Image.open(io.BytesIO(raw_bytes)) as im:
-                if im.width < 180 or im.height < 180:
-                    continue
-                rgb_img = im.convert("RGB")
-                # Perceptual visual deduplication (dHash) so identical photos are never uploaded twice
-                source_hash = compute_dhash(rgb_img)
-                if source_hash in existing_hashes:
-                    continue
-
-                # Preserve full original frame & aspect ratio; erase overlaid text/emojis
-                cleaned = erase_text_and_emojis(rgb_img)
-                if cleaned is None:
-                    continue
-                enhanced = enhance_to_hd(cleaned, min_width=1080)
-
-                buf = io.BytesIO()
-                enhanced.save(buf, format="JPEG", quality=93, optimize=True, subsampling=0)
-                jpeg_bytes = buf.getvalue()
-
-            r2_key = f"fb-safe-photos/{source_hash}.jpg"
-            r2_url = upload_bytes_to_r2(settings, r2_key, jpeg_bytes, "image/jpeg")
-
-            sb_fetch(
-                "fb_collected_photos",
-                "POST",
-                {
-                    "source_page_url": page_url,
-                    "r2_url": r2_url,
-                    "r2_key": r2_key,
-                    "source_hash": source_hash,
-                    "used_in_reel": False,
-                },
-            )
-            existing_hashes.add(source_hash)
-            uploaded_count += 1
-            print(f"[FB_PHOTOS] Uploaded to R2: {r2_key} ({enhanced.width}x{enhanced.height})")
-        except Exception as exc:
-            print(f"[FB_PHOTOS] Skipped {stable_path}: {exc}")
-
-    add_log("success", f"Uploaded {uploaded_count} photos to R2 from {page_url}")
-    return uploaded_count
+    return await collect_and_enhance([page_url], limit_per_page=limit)
 
 
 def _parse_iso(ts: str | None) -> datetime.datetime | None:

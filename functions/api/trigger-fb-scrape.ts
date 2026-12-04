@@ -62,7 +62,7 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
     });
 
     const ghRes = await fetch(
-      `https://api.github.com/repos/${ghRepo}/actions/workflows/fb-photo-collector.yml/dispatches`,
+      `https://api.github.com/repos/${ghRepo}/actions/workflows/gemini-safe-photos.yml/dispatches`,
       {
         method: 'POST',
         headers: {
@@ -74,7 +74,7 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
         body: JSON.stringify({
           ref: ghRef,
           inputs: {
-            target_url: joined,
+            target_urls: joined,
             limit,
           },
         }),
@@ -97,7 +97,7 @@ export const onRequestPost: PagesFunction<TriggerEnv> = async (context) => {
       context.env,
       'SCHEDULER',
       'info',
-      `Dispatched GitHub Cloud Photo Collector for ${targetUrls.length} source(s) (limit=${limit}).`
+      `Dispatched Collect & Send (Gemini 2-Version Cloud) for ${targetUrls.length} source(s) (limit=${limit}).`
     );
 
     return jsonResponse({ ok: true, targetUrls, limit });
