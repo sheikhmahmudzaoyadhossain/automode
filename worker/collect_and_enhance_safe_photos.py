@@ -1,25 +1,29 @@
 """
 Automated Multi-Page Facebook Photo Collector + Strict Deduplication + Gemini 2-Version Enhancer
-- Iterates through all configured Facebook Page URLs/usernames (`fb_photo_sources` or --urls).
-- Enforces strict deduplication via normalized URL, media ID, dHash, Supabase tables,
-  and local registry `safe_photos/.seen_hashes.json`.
-- Uses Gemini API (`gemini-2.5-flash-image` via `google-genai`) to generate 2 clean 9:16 versions:
-    * `<base> - ভার্সন 1.jpg`: Clean HD restoration preserving subject, outfit, and natural setting.
-    * `<base> - ভার্সন 2.jpg`: Refined HD variation with matching cinematic background & lighting.
-- Saves both into `safe_photos/` and runs `sync_safe_photos()` so they appear in the Dashboard
-  and remain paired for `fb_reels_worker.py`.
+Supports BOTH:
+  1. Gemini Web Mode (`GEMINI_ENHANCE_MODE=web` or `auto` without API key):
+     Automates https://gemini.google.com/app using persistent Playwright profile
+     (`worker/.gemini_web_profile/`) — zero API billing required.
+  2. Gemini API Mode (`GEMINI_ENHANCE_MODE=api` or `auto` with billed GEMINI_API_KEY):
+     Calls `gemini-2.5-flash-image` via `google-genai` SDK.
+
+Saves both `<base> - ভার্সন 1.jpg` and `<base> - ভার্সন 2.jpg` directly into `safe_photos/`
+and runs `sync_safe_photos()` so they sync to R2 + Supabase (`safe_photos_sync`).
 
 Run:
-  python worker/collect_and_enhance_safe_photos.py --limit 5
-  python worker/collect_and_enhance_safe_photos.py --urls "https://www.facebook.com/PageA,PageB" --limit 5
+  python worker/collect_and_enhance_safe_photos.py --login        # Sign into Google once
+  python worker/collect_and_enhance_safe_photos.py --limit 2      # Collect & enhance 2 pairs
+  python worker/collect_and_enhance_safe_photos.py --mode web     # Force Gemini Web mode
 """
 import asyncio
+import base64
 import datetime
 import io
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -35,22 +39,23 @@ from fb_page_photo_scraper import add_log, compute_dhash, sb_fetch, scrape_faceb
 from reel_maker import BASE_DIR
 from sync_safe_photos import SAFE_PHOTOS_ROOT, sync_safe_photos
 
+GEMINI_WEB_PROFILE = BASE_DIR / "worker" / ".gemini_web_profile"
 SEEN_REGISTRY_PATH = SAFE_PHOTOS_ROOT / ".seen_hashes.json"
 MEDIA_ID_RE = re.compile(r"(\d{10,})_")
 CHOBI_NUM_RE = re.compile(r"^ছবি\s+(\d+)\s*[-–—]", re.IGNORECASE)
 
 V1_PROMPT = (
     "Restore and enhance this photo into a crisp, high-definition 9:16 vertical portrait photograph. "
-    "Keep the exact person, facial identity, outfit, pose, and natural setting intact. "
+    "Keep the exact person, facial identity, hair, expression, outfit, pose, and natural setting intact. "
     "Completely remove any overlaid text, Bangla or English captions, emojis, stickers, watermarks, "
-    "logos, and black or blurred letterbox borders. Output only a clean, realistic photograph."
+    "logos, and black or blurred letterbox borders. Generate and output only the clean realistic image."
 )
 
 V2_PROMPT = (
     "Create an enhanced high-definition 9:16 vertical portrait variation of this exact person. "
-    "Strictly preserve the person's facial identity, hair, and pose, while upgrading the lighting, "
-    "color grading, and refining the background into a clean, aesthetic, matching natural/studio setting. "
-    "Do not include any text, emojis, stickers, watermarks, or borders."
+    "Strictly preserve the person's exact face, eyes, hair, expression, outfit, and pose, while "
+    "upgrading the lighting and refining the background into a clean, matching aesthetic natural or "
+    "studio setting. Generate and output only the clean realistic image with zero text, emojis, or borders."
 )
 
 
@@ -125,13 +130,25 @@ def _get_gemini_api_key(settings: dict) -> str:
                 if line.startswith("GEMINI_API_KEY="):
                     key = line.split("=", 1)[1].strip()
                     break
-    if not key:
-        raise RuntimeError("Missing GEMINI_API_KEY in environment, .env, or automation_settings.")
     return key
 
 
-def _generate_gemini_version(client, source_jpeg: bytes, prompt: str, retries: int = 2) -> Image.Image:
-    """Call gemini-2.5-flash-image with rate-limit retry and return a PIL Image."""
+def _resolve_enhance_mode(settings: dict, cli_mode: str | None = None) -> tuple[str, str]:
+    """Return (mode: 'web'|'api', api_key)."""
+    mode = (cli_mode or os.environ.get("GEMINI_ENHANCE_MODE") or "auto").strip().lower()
+    api_key = _get_gemini_api_key(settings)
+    if mode == "web":
+        return "web", api_key
+    if mode == "api":
+        if not api_key:
+            raise RuntimeError("GEMINI_ENHANCE_MODE=api requires GEMINI_API_KEY.")
+        return "api", api_key
+    # auto mode: use api if key is set, else web
+    return ("api" if api_key else "web"), api_key
+
+
+def _generate_gemini_api_version(client, source_jpeg: bytes, prompt: str, retries: int = 2) -> Image.Image:
+    """Call gemini-2.5-flash-image via google-genai SDK."""
     from google.genai import types
 
     last_err = None
@@ -150,20 +167,201 @@ def _generate_gemini_version(client, source_jpeg: bytes, prompt: str, retries: i
             )
             for part in getattr(response, "parts", []) or []:
                 if getattr(part, "inline_data", None):
-                    raw_bytes = part.inline_data.data
-                    return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-            raise RuntimeError("Gemini response contained no image part.")
+                    return Image.open(io.BytesIO(part.inline_data.data)).convert("RGB")
+            raise RuntimeError("Gemini API response contained no image part.")
         except Exception as exc:
             last_err = exc
-            if attempt < retries:
-                wait_s = 5 * (attempt + 1)
-                print(f"[GEMINI] Retry {attempt + 1}/{retries} after {wait_s}s ({exc})", flush=True)
+            if attempt < retries and "429" not in str(exc):
+                wait_s = 4 * (attempt + 1)
+                print(f"[GEMINI-API] Retry {attempt + 1}/{retries} after {wait_s}s ({exc})", flush=True)
                 time.sleep(wait_s)
-    raise RuntimeError(f"Gemini image generation failed: {last_err}")
+    raise RuntimeError(f"Gemini API failed: {last_err}")
 
 
-async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 5) -> int:
-    from google import genai
+async def _find_prompt_box(page, timeout_ms: int = 8000):
+    selectors = [
+        'div.ql-editor[contenteditable="true"]',
+        'rich-textarea div[contenteditable="true"]',
+        'div[role="textbox"][contenteditable="true"]',
+    ]
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if await loc.is_visible(timeout=timeout_ms):
+                return loc
+        except Exception:
+            continue
+    return None
+
+
+async def _ensure_gemini_web_session(pw, force_login: bool = False):
+    """Launch persistent Gemini Web profile, falling back to non-headless login if needed."""
+    GEMINI_WEB_PROFILE.mkdir(parents=True, exist_ok=True)
+    headless = not force_login
+
+    context = await pw.chromium.launch_persistent_context(
+        user_data_dir=str(GEMINI_WEB_PROFILE),
+        headless=headless,
+        viewport={"width": 1280, "height": 900},
+    )
+    page = context.pages[0] if context.pages else await context.new_page()
+    await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=45000)
+    await asyncio.sleep(3)
+
+    logged_in = ("accounts.google.com" not in page.url) and (await _find_prompt_box(page, timeout_ms=5000) is not None)
+    if logged_in and not force_login:
+        return context, page
+
+    if headless:
+        await context.close()
+        if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+            raise RuntimeError("Gemini Web session is not logged in (cannot open interactive login in CI).")
+        print("[GEMINI-WEB] No active Google session detected — opening browser for one-time login...", flush=True)
+        context = await pw.chromium.launch_persistent_context(
+            user_data_dir=str(GEMINI_WEB_PROFILE),
+            headless=False,
+            viewport={"width": 1280, "height": 900},
+        )
+        page = context.pages[0] if context.pages else await context.new_page()
+        await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=45000)
+
+    print("[GEMINI-WEB] Please sign into your Google account in the opened browser window...", flush=True)
+    for _ in range(90):
+        await asyncio.sleep(2)
+        if "accounts.google.com" not in page.url and await _find_prompt_box(page, timeout_ms=1200) is not None:
+            print("[GEMINI-WEB] Google login detected and saved to worker/.gemini_web_profile/!", flush=True)
+            await asyncio.sleep(2)
+            return context, page
+
+    await context.close()
+    raise RuntimeError("Timed out waiting for Google login in Gemini Web.")
+
+
+async def _upload_image_to_gemini_web(page, local_img_path: str) -> None:
+    """Attach a local image file to the current Gemini Web chat composer."""
+    file_input = page.locator('input[type="file"]').first
+    try:
+        if await file_input.count() > 0:
+            await file_input.set_input_files(local_img_path)
+            await asyncio.sleep(2.5)
+            return
+    except Exception:
+        pass
+
+    upload_triggers = [
+        'button[aria-label*="Upload" i]',
+        'button[aria-label*="Add file" i]',
+        'button[aria-label*="Add" i]',
+        'button[mattooltip*="Upload" i]',
+    ]
+    for sel in upload_triggers:
+        try:
+            btn = page.locator(sel).first
+            if await btn.is_visible(timeout=2000):
+                async with page.expect_file_chooser(timeout=5000) as fc_info:
+                    await btn.click()
+                    # Some UIs open a menu with "Upload files"
+                    menu_item = page.locator('button:has-text("Upload"), div[role="menuitem"]:has-text("Upload")').first
+                    if await menu_item.is_visible(timeout=1200):
+                        await menu_item.click()
+                fc = await fc_info.value
+                await fc.set_files(local_img_path)
+                await asyncio.sleep(2.5)
+                return
+        except Exception:
+            continue
+
+    raise RuntimeError("Could not locate file upload input on gemini.google.com/app.")
+
+
+async def _extract_latest_generated_image(page, prev_srcs: set[str], timeout_s: int = 90) -> Image.Image:
+    """Wait for a new generated image (>=256px) in Gemini Web response and decode it to PIL."""
+    for _ in range(timeout_s // 2):
+        await asyncio.sleep(2)
+        candidates = await page.evaluate(
+            """() => {
+                const imgs = Array.from(document.querySelectorAll('model-response img, generated-image img, img[src*="googleusercontent.com"]'));
+                return imgs
+                    .filter(img => (img.naturalWidth || 0) >= 256 && (img.naturalHeight || 0) >= 256)
+                    .map(img => img.currentSrc || img.src || '')
+                    .filter(Boolean);
+            }"""
+        )
+        new_srcs = [s for s in candidates if s not in prev_srcs]
+        if new_srcs:
+            target_src = new_srcs[-1]
+            data_url = await page.evaluate(
+                """async (src) => {
+                    const res = await fetch(src, { credentials: 'include' });
+                    const blob = await res.blob();
+                    return await new Promise((resolve, reject) => {
+                        const r = new FileReader();
+                        r.onloadend = () => resolve(r.result);
+                        r.onerror = reject;
+                        r.readAsDataURL(blob);
+                    });
+                }""",
+                target_src,
+            )
+            if isinstance(data_url, str) and "," in data_url:
+                raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
+                return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    raise RuntimeError("Timed out waiting for Gemini Web generated image.")
+
+
+async def _generate_gemini_web_pair(page, source_jpeg: bytes) -> tuple[Image.Image, Image.Image]:
+    """Automate https://gemini.google.com/app to produce clean 9:16 v1 & v2 images."""
+    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+    tmp.write(source_jpeg)
+    tmp.close()
+
+    try:
+        # Start fresh chat for clean context
+        await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=45000)
+        await asyncio.sleep(2.5)
+
+        await _upload_image_to_gemini_web(page, tmp.name)
+
+        prev_srcs = set(
+            await page.evaluate(
+                """() => Array.from(document.querySelectorAll('img')).map(i => i.currentSrc || i.src || '').filter(Boolean)"""
+            )
+        )
+
+        # Version 1
+        print("[GEMINI-WEB] Generating ভার্সন 1 (HD restoration)...", flush=True)
+        box = await _find_prompt_box(page, timeout_ms=8000)
+        if not box:
+            raise RuntimeError("Gemini Web prompt box not found for Version 1.")
+        await box.click()
+        await box.fill(V1_PROMPT)
+        await page.keyboard.press("Enter")
+        v1_img = await _extract_latest_generated_image(page, prev_srcs, timeout_s=90)
+
+        prev_srcs.update(
+            await page.evaluate(
+                """() => Array.from(document.querySelectorAll('img')).map(i => i.currentSrc || i.src || '').filter(Boolean)"""
+            )
+        )
+
+        # Version 2 (in same chat to preserve exact person/face/outfit consistency)
+        print("[GEMINI-WEB] Generating ভার্সন 2 (refined background/lighting variation)...", flush=True)
+        box2 = await _find_prompt_box(page, timeout_ms=8000)
+        if not box2:
+            raise RuntimeError("Gemini Web prompt box not found for Version 2.")
+        await box2.click()
+        await box2.fill(V2_PROMPT)
+        await page.keyboard.press("Enter")
+        v2_img = await _extract_latest_generated_image(page, prev_srcs, timeout_s=90)
+
+        return v1_img, v2_img
+    finally:
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
+
+
+async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 2, cli_mode: str | None = None) -> int:
+    from playwright.async_api import async_playwright
 
     SAFE_PHOTOS_ROOT.mkdir(parents=True, exist_ok=True)
     settings_rows = sb_fetch("automation_settings?id=eq.1&limit=1") or []
@@ -171,100 +369,124 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 5) -> 
         raise RuntimeError("automation_settings (id=1) not found.")
     settings = settings_rows[0]
 
-    gemini_key = _get_gemini_api_key(settings)
-    client = genai.Client(api_key=gemini_key)
+    mode, api_key = _resolve_enhance_mode(settings, cli_mode)
+    print(f"[COLLECT] Enhance mode: {mode.upper()} (batch limit={limit_per_page}/page)", flush=True)
 
-    # Load all deduplication sources
+    api_client = None
+    if mode == "api":
+        from google import genai
+        api_client = genai.Client(api_key=api_key)
+
     reg = _load_seen_registry()
     seen_urls = set(reg["urls"])
     seen_media_ids = set(reg["media_ids"])
     seen_dhashes = set(reg["dhashes"])
-
-    fb_rows = sb_fetch("fb_collected_photos?select=source_hash") or []
-    seen_dhashes.update(r["source_hash"] for r in fb_rows if r.get("source_hash"))
 
     sync_rows = sb_fetch("safe_photos_sync?select=filename") or []
     remote_names = {r["filename"] for r in sync_rows if r.get("filename")}
     next_idx = _next_chobi_index(remote_names)
 
     total_pairs_created = 0
+    web_pw = None
+    web_ctx = None
+    web_page = None
 
-    for raw_url in page_urls:
-        page_url = _normalize_fb_url(raw_url)
-        if not page_url:
-            continue
-
-        add_log("info", f"Gemini Safe-Photos: scanning {page_url}...")
-        try:
-            candidates = await scrape_facebook_page_photos(page_url, limit=limit_per_page * 2)
-        except Exception as exc:
-            add_log("warn", f"Failed to scrape {page_url}: {exc}")
-            continue
-
-        created_for_page = 0
-        for item in candidates:
-            if created_for_page >= limit_per_page:
-                break
-
-            img_url = item["url"]
-            clean_url = img_url.split("?")[0]
-            media_id = _extract_media_id(img_url)
-
-            if clean_url in seen_urls or (media_id and media_id in seen_media_ids):
+    try:
+        for raw_url in page_urls:
+            page_url = _normalize_fb_url(raw_url)
+            if not page_url:
                 continue
 
+            add_log("info", f"Collect & Send ({mode}): scanning {page_url}...")
             try:
-                req = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw_bytes = resp.read()
-                if len(raw_bytes) < 8192:
+                candidates = await scrape_facebook_page_photos(page_url, limit=limit_per_page * 3)
+            except Exception as exc:
+                add_log("warn", f"Failed to scrape {page_url}: {exc}")
+                continue
+
+            created_for_page = 0
+            for item in candidates:
+                if created_for_page >= limit_per_page:
+                    break
+
+                img_url = item["url"]
+                clean_url = img_url.split("?")[0]
+                media_id = _extract_media_id(img_url)
+                if clean_url in seen_urls or (media_id and media_id in seen_media_ids):
                     continue
 
-                with Image.open(io.BytesIO(raw_bytes)) as im:
-                    if im.width < 180 or im.height < 180:
-                        continue
-                    rgb = im.convert("RGB")
-                    dhash = compute_dhash(rgb)
-                    if dhash in seen_dhashes:
-                        seen_urls.add(clean_url)
-                        if media_id:
-                            seen_media_ids.add(media_id)
+                try:
+                    req = urllib.request.Request(img_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        raw_bytes = resp.read()
+                    if len(raw_bytes) < 8192:
                         continue
 
-                    buf = io.BytesIO()
-                    rgb.save(buf, format="JPEG", quality=92)
-                    src_jpeg = buf.getvalue()
+                    with Image.open(io.BytesIO(raw_bytes)) as im:
+                        if im.width < 180 or im.height < 180:
+                            continue
+                        rgb = im.convert("RGB")
+                        dhash = compute_dhash(rgb)
+                        if dhash in seen_dhashes:
+                            seen_urls.add(clean_url)
+                            if media_id:
+                                seen_media_ids.add(media_id)
+                            continue
 
-                print(f"[GEMINI] Generating v1 & v2 for ছবি {next_idx} (dHash={dhash})...", flush=True)
-                v1_img = _generate_gemini_version(client, src_jpeg, V1_PROMPT)
-                time.sleep(2.5)
-                v2_img = _generate_gemini_version(client, src_jpeg, V2_PROMPT)
-                time.sleep(2.5)
+                        buf = io.BytesIO()
+                        rgb.save(buf, format="JPEG", quality=92)
+                        src_jpeg = buf.getvalue()
 
-                base_name = f"ছবি {next_idx}"
-                v1_path = SAFE_PHOTOS_ROOT / f"{base_name} - ভার্সন 1.jpg"
-                v2_path = SAFE_PHOTOS_ROOT / f"{base_name} - ভার্সন 2.jpg"
-                v1_img.save(v1_path, "JPEG", quality=94, optimize=True, subsampling=0)
-                v2_img.save(v2_path, "JPEG", quality=94, optimize=True, subsampling=0)
+                    v1_img = v2_img = None
+                    if mode == "api" and api_client is not None:
+                        try:
+                            print(f"[GEMINI-API] Generating v1 & v2 for ছবি {next_idx} (dHash={dhash})...", flush=True)
+                            v1_img = _generate_gemini_api_version(api_client, src_jpeg, V1_PROMPT)
+                            time.sleep(2.5)
+                            v2_img = _generate_gemini_api_version(api_client, src_jpeg, V2_PROMPT)
+                            time.sleep(2.5)
+                        except Exception as api_exc:
+                            if cli_mode != "api":
+                                print(f"[GEMINI-API] Falling back to Gemini Web ({api_exc})", flush=True)
+                                mode = "web"
+                            else:
+                                raise
 
-                seen_urls.add(clean_url)
-                if media_id:
-                    seen_media_ids.add(media_id)
-                seen_dhashes.add(dhash)
-                _save_seen_registry({
-                    "urls": list(seen_urls),
-                    "media_ids": list(seen_media_ids),
-                    "dhashes": list(seen_dhashes),
-                })
+                    if mode == "web":
+                        if web_page is None:
+                            web_pw = await async_playwright().start()
+                            web_ctx, web_page = await _ensure_gemini_web_session(web_pw, force_login=False)
+                        v1_img, v2_img = await _generate_gemini_web_pair(web_page, src_jpeg)
 
-                next_idx += 1
-                created_for_page += 1
-                total_pairs_created += 1
-                print(f"[GEMINI] Saved pair: {v1_path.name} & {v2_path.name}", flush=True)
-            except Exception as exc:
-                print(f"[GEMINI] Skipped {clean_url}: {exc}", flush=True)
+                    base_name = f"ছবি {next_idx}"
+                    v1_path = SAFE_PHOTOS_ROOT / f"{base_name} - ভার্সন 1.jpg"
+                    v2_path = SAFE_PHOTOS_ROOT / f"{base_name} - ভার্সন 2.jpg"
+                    v1_img.save(v1_path, "JPEG", quality=94, optimize=True, subsampling=0)
+                    v2_img.save(v2_path, "JPEG", quality=94, optimize=True, subsampling=0)
 
-        add_log("success", f"Gemini Safe-Photos: created {created_for_page} pair(s) from {page_url}.")
+                    seen_urls.add(clean_url)
+                    if media_id:
+                        seen_media_ids.add(media_id)
+                    seen_dhashes.add(dhash)
+                    _save_seen_registry({
+                        "urls": list(seen_urls),
+                        "media_ids": list(seen_media_ids),
+                        "dhashes": list(seen_dhashes),
+                    })
+
+                    next_idx += 1
+                    created_for_page += 1
+                    total_pairs_created += 1
+                    print(f"[COLLECT] Saved pair: {v1_path.name} & {v2_path.name}", flush=True)
+                except Exception as exc:
+                    print(f"[COLLECT] Skipped {clean_url}: {exc}", flush=True)
+
+            add_log("success", f"Collect & Send: created {created_for_page} pair(s) from {page_url}.")
+    finally:
+        if web_ctx is not None:
+            await web_ctx.close()
+        if web_pw is not None:
+            await web_pw.stop()
 
     if total_pairs_created > 0:
         sync_stats = sync_safe_photos()
@@ -274,11 +496,24 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 5) -> 
 
 
 async def main():
-    limit = 5
+    if "--login" in sys.argv:
+        from playwright.async_api import async_playwright
+        async with async_playwright() as pw:
+            ctx, _ = await _ensure_gemini_web_session(pw, force_login=True)
+            await ctx.close()
+        return
+
+    limit = 2
     if "--limit" in sys.argv:
         idx = sys.argv.index("--limit")
         if idx + 1 < len(sys.argv):
             limit = max(1, int(sys.argv[idx + 1]))
+
+    cli_mode = None
+    if "--mode" in sys.argv:
+        idx = sys.argv.index("--mode")
+        if idx + 1 < len(sys.argv):
+            cli_mode = sys.argv[idx + 1].strip().lower()
 
     cli_urls: list[str] = []
     if "--urls" in sys.argv:
@@ -290,7 +525,7 @@ async def main():
     settings = settings_rows[0] if settings_rows else {}
 
     if "--cron" in sys.argv and not settings.get("fb_photo_auto_enabled"):
-        print("[GEMINI] Cron skipped (fb_photo_auto_enabled is OFF).", flush=True)
+        print("[COLLECT] Cron skipped (fb_photo_auto_enabled is OFF).", flush=True)
         return
 
     urls = cli_urls
@@ -304,7 +539,7 @@ async def main():
         return
 
     try:
-        await collect_and_enhance(urls, limit_per_page=limit)
+        await collect_and_enhance(urls, limit_per_page=limit, cli_mode=cli_mode)
         if "--cron" in sys.argv:
             sb_fetch(
                 "automation_settings?id=eq.1",

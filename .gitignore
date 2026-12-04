@@ -6,3 +6,4 @@ dist
 .DS_Store
 *.log
 fb_session
+worker/.gemini_web_profile
