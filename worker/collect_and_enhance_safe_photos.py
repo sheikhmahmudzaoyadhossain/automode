@@ -266,41 +266,117 @@ async def _ensure_gemini_web_session(pw, force_login: bool = False):
     raise RuntimeError("Timed out waiting for Google login in Gemini Web.")
 
 
+async def _try_set_file_input(page, local_img_path: str) -> bool:
+    """Try setting files on any attached input[type='file'] on the page or inside child frames."""
+    for target in [page, *page.frames]:
+        try:
+            fi = target.locator('input[type="file"]').first
+            if await fi.count() > 0:
+                await fi.set_input_files(local_img_path)
+                await asyncio.sleep(2.5)
+                return True
+        except Exception:
+            continue
+    return False
+
+
 async def _upload_image_to_gemini_web(page, local_img_path: str) -> None:
-    """Attach a local image file to the current Gemini Web chat composer."""
-    file_input = page.locator('input[type="file"]').first
-    try:
-        if await file_input.count() > 0:
-            await file_input.set_input_files(local_img_path)
-            await asyncio.sleep(2.5)
-            return
-    except Exception:
-        pass
+    """Wait for composer, open upload menu if needed, and attach a local image to Gemini Web."""
+    prompt_box = await _find_prompt_box(page, timeout_ms=15000)
+    if not prompt_box:
+        raise RuntimeError(f"Gemini Web composer not ready (url={page.url}).")
+
+    if await _try_set_file_input(page, local_img_path):
+        return
 
     upload_triggers = [
         'button[aria-label*="Upload" i]',
         'button[aria-label*="Add file" i]',
+        'button[aria-label*="Attach" i]',
+        'button[aria-label*="Insert" i]',
+        'button[aria-label*="Open upload" i]',
         'button[aria-label*="Add" i]',
         'button[mattooltip*="Upload" i]',
+        'button[mattooltip*="Add" i]',
+        'input-area-v2 button[aria-label]',
+        'button:has-text("+")',
     ]
+    menu_item_selectors = [
+        'button:has-text("Upload files")',
+        'div[role="menuitem"]:has-text("Upload files")',
+        'button:has-text("Upload image")',
+        'div[role="menuitem"]:has-text("Upload image")',
+        'button:has-text("Upload")',
+        'div[role="menuitem"]:has-text("Upload")',
+        'button:has-text("Image")',
+        'div[role="menuitem"]:has-text("Image")',
+        'button:has-text("Files")',
+        'div[role="menuitem"]:has-text("Files")',
+    ]
+
     for sel in upload_triggers:
         try:
             btn = page.locator(sel).first
-            if await btn.is_visible(timeout=2000):
-                async with page.expect_file_chooser(timeout=5000) as fc_info:
+            if not await btn.is_visible(timeout=1500):
+                continue
+
+            # Case A: Trigger itself opens native file chooser directly
+            try:
+                async with page.expect_file_chooser(timeout=2000) as fc_info:
                     await btn.click()
-                    # Some UIs open a menu with "Upload files"
-                    menu_item = page.locator('button:has-text("Upload"), div[role="menuitem"]:has-text("Upload")').first
-                    if await menu_item.is_visible(timeout=1200):
-                        await menu_item.click()
                 fc = await fc_info.value
                 await fc.set_files(local_img_path)
                 await asyncio.sleep(2.5)
                 return
+            except Exception:
+                pass
+
+            # Case B: Clicking trigger injected <input type="file">
+            if await _try_set_file_input(page, local_img_path):
+                return
+
+            # Case C: Trigger opened a dropdown menu with Upload / Files / Image item
+            for msel in menu_item_selectors:
+                try:
+                    mitem = page.locator(msel).first
+                    if not await mitem.is_visible(timeout=1000):
+                        continue
+                    try:
+                        async with page.expect_file_chooser(timeout=4000) as fc_info:
+                            await mitem.click()
+                        fc = await fc_info.value
+                        await fc.set_files(local_img_path)
+                        await asyncio.sleep(2.5)
+                        return
+                    except Exception:
+                        if await _try_set_file_input(page, local_img_path):
+                            return
+                except Exception:
+                    continue
+
+            await page.keyboard.press("Escape")
         except Exception:
             continue
 
-    raise RuntimeError("Could not locate file upload input on gemini.google.com/app.")
+    # Build diagnostic summary of visible buttons/inputs/frames for debugging
+    try:
+        diag = await page.evaluate(
+            """() => {
+                const btns = Array.from(document.querySelectorAll('button')).slice(0, 25).map(b => ({
+                    aria: b.getAttribute('aria-label') || '',
+                    tip: b.getAttribute('mattooltip') || '',
+                    txt: (b.innerText || '').trim().slice(0, 30),
+                })).filter(x => x.aria || x.tip || x.txt);
+                const inputs = Array.from(document.querySelectorAll('input')).map(i => i.type);
+                return { btns, inputs };
+            }"""
+        )
+    except Exception:
+        diag = {}
+
+    raise RuntimeError(
+        f"Could not locate file upload input on gemini.google.com/app (url={page.url}, frames={len(page.frames)}, diag={diag})."
+    )
 
 
 async def _extract_latest_generated_image(page, prev_srcs: set[str], timeout_s: int = 90) -> Image.Image:
