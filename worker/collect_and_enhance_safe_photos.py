@@ -194,16 +194,27 @@ async def _find_prompt_box(page, timeout_ms: int = 8000):
     return None
 
 
+async def _launch_chrome_context(pw, headless: bool):
+    """Launch persistent Chrome context with anti-automation flags, falling back to Chromium."""
+    GEMINI_WEB_PROFILE.mkdir(parents=True, exist_ok=True)
+    common_kwargs = {
+        "user_data_dir": str(GEMINI_WEB_PROFILE),
+        "headless": headless,
+        "viewport": {"width": 1280, "height": 900},
+        "args": ["--disable-blink-features=AutomationControlled"],
+        "ignore_default_args": ["--enable-automation"],
+    }
+    try:
+        return await pw.chromium.launch_persistent_context(channel="chrome", **common_kwargs)
+    except Exception:
+        return await pw.chromium.launch_persistent_context(**common_kwargs)
+
+
 async def _ensure_gemini_web_session(pw, force_login: bool = False):
     """Launch persistent Gemini Web profile, falling back to non-headless login if needed."""
-    GEMINI_WEB_PROFILE.mkdir(parents=True, exist_ok=True)
     headless = not force_login
 
-    context = await pw.chromium.launch_persistent_context(
-        user_data_dir=str(GEMINI_WEB_PROFILE),
-        headless=headless,
-        viewport={"width": 1280, "height": 900},
-    )
+    context = await _launch_chrome_context(pw, headless=headless)
     page = context.pages[0] if context.pages else await context.new_page()
     await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=45000)
     await asyncio.sleep(3)
@@ -216,16 +227,13 @@ async def _ensure_gemini_web_session(pw, force_login: bool = False):
         await context.close()
         if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
             raise RuntimeError("Gemini Web session is not logged in (cannot open interactive login in CI).")
-        print("[GEMINI-WEB] No active Google session detected — opening browser for one-time login...", flush=True)
-        context = await pw.chromium.launch_persistent_context(
-            user_data_dir=str(GEMINI_WEB_PROFILE),
-            headless=False,
-            viewport={"width": 1280, "height": 900},
-        )
+        print("[GEMINI-WEB] No active Google session detected — opening Chrome for one-time login...", flush=True)
+        context = await _launch_chrome_context(pw, headless=False)
         page = context.pages[0] if context.pages else await context.new_page()
         await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=45000)
 
-    print("[GEMINI-WEB] Please sign into your Google account in the opened browser window...", flush=True)
+    print("[GEMINI-WEB] Please sign into your Google account in the opened Chrome window...", flush=True)
+    warned_block = False
     for _ in range(90):
         await asyncio.sleep(2)
         if "accounts.google.com" not in page.url and await _find_prompt_box(page, timeout_ms=1200) is not None:
@@ -233,7 +241,28 @@ async def _ensure_gemini_web_session(pw, force_login: bool = False):
             await asyncio.sleep(2)
             return context, page
 
+        if not warned_block and "accounts.google.com" in page.url:
+            try:
+                body_txt = (await page.locator("body").inner_text(timeout=500)).lower()
+                if "may not be secure" in body_txt or "couldn't sign you in" in body_txt:
+                    warned_block = True
+                    print(
+                        "\n[GEMINI-WEB] Google blocked sign-in in the Playwright-launched window.\n"
+                        "TIP: Close this window and sign into https://gemini.google.com/app once using normal Chrome:\n"
+                        f'  chrome.exe --user-data-dir="{GEMINI_WEB_PROFILE}" https://gemini.google.com/app\n'
+                        "Once signed in there, close Chrome and re-run collect_and_enhance_safe_photos.py!\n",
+                        flush=True,
+                    )
+                    if force_login:
+                        await context.close()
+                        return None, None
+            except Exception:
+                pass
+
     await context.close()
+    if force_login:
+        print("[GEMINI-WEB] Login window timed out. Re-run --login or sign in with normal Chrome using --user-data-dir.", flush=True)
+        return None, None
     raise RuntimeError("Timed out waiting for Google login in Gemini Web.")
 
 
@@ -500,7 +529,8 @@ async def main():
         from playwright.async_api import async_playwright
         async with async_playwright() as pw:
             ctx, _ = await _ensure_gemini_web_session(pw, force_login=True)
-            await ctx.close()
+            if ctx is not None:
+                await ctx.close()
         return
 
     limit = 2
