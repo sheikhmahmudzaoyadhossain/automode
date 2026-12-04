@@ -379,48 +379,149 @@ async def _upload_image_to_gemini_web(page, local_img_path: str) -> None:
     )
 
 
-async def _extract_latest_generated_image(page, prev_srcs: set[str], timeout_s: int = 90) -> Image.Image:
-    """Wait for a new generated image (>=256px) in Gemini Web response and decode it to PIL."""
-    for _ in range(timeout_s // 2):
-        await asyncio.sleep(2)
+async def _decode_image_src(page, target_src: str) -> Image.Image | None:
+    """Decode http(s), data:image/, or blob: URL to PIL Image, falling back to element screenshot."""
+    if target_src.startswith("data:image/") and "," in target_src:
+        raw_bytes = base64.b64decode(target_src.split(",", 1)[1])
+        return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+
+    if target_src.startswith("blob:"):
+        try:
+            data_url = await page.evaluate(
+                """async (src) => {
+                    const res = await fetch(src);
+                    const blob = await res.blob();
+                    return await new Promise((resolve, reject) => {
+                        const r = new FileReader();
+                        r.onloadend = () => resolve(r.result);
+                        r.onerror = reject;
+                        r.readAsDataURL(blob);
+                    });
+                }""",
+                target_src,
+            )
+            if isinstance(data_url, str) and "," in data_url:
+                raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
+                return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+        except Exception:
+            pass
+
+    for req_ctx in (page.context.request, page.request):
+        try:
+            resp = await req_ctx.get(
+                target_src,
+                headers={"Referer": "https://gemini.google.com/"},
+                timeout=30000,
+            )
+            if resp.ok:
+                raw_bytes = await resp.body()
+                if len(raw_bytes) > 1024:
+                    return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+        except Exception:
+            continue
+
+    # Element screenshot fallback
+    try:
+        for sel in (
+            'model-response generated-image img',
+            'generated-image img',
+            'model-response img',
+        ):
+            loc = page.locator(sel).last
+            if await loc.is_visible(timeout=1500):
+                box = await loc.bounding_box()
+                if box and box["width"] >= 128 and box["height"] >= 128:
+                    shot_bytes = await loc.screenshot()
+                    return Image.open(io.BytesIO(shot_bytes)).convert("RGB")
+    except Exception:
+        pass
+    return None
+
+
+async def _extract_latest_generated_image(page, prev_srcs: set[str], timeout_s: int = 140) -> Image.Image:
+    """Wait up to timeout_s for a new generated image/canvas/download in the latest assistant turn."""
+    poll_interval = 2
+    steps = max(1, timeout_s // poll_interval)
+    for step in range(1, steps + 1):
+        await asyncio.sleep(poll_interval)
+        elapsed = step * poll_interval
+        if elapsed % 16 == 0:
+            print(f"[GEMINI-WEB] Waiting for generated image... ({elapsed}s/{timeout_s}s)", flush=True)
+
+        # 1. Check new <img> in latest assistant turn or anywhere new on page (>=128px)
         candidates = await page.evaluate(
-            """() => {
-                const imgs = Array.from(document.querySelectorAll('model-response img, generated-image img, img[src*="googleusercontent.com"]'));
-                return imgs
-                    .filter(img => (img.naturalWidth || 0) >= 256 && (img.naturalHeight || 0) >= 256)
-                    .map(img => img.currentSrc || img.src || '')
-                    .filter(Boolean);
+            r"""() => {
+                const turns = document.querySelectorAll('model-response, [data-message-author-role="model"], .response-container');
+                const root = turns.length > 0 ? turns[turns.length - 1] : document;
+                const imgs = Array.from(root.querySelectorAll('img'));
+                const out = [];
+                for (const img of imgs) {
+                    const src = img.currentSrc || img.src || '';
+                    if (!src) continue;
+                    if (!/^(https?:|data:image\/|blob:)/i.test(src)) continue;
+                    const rect = img.getBoundingClientRect();
+                    const nw = img.naturalWidth || 0;
+                    const nh = img.naturalHeight || 0;
+                    if ((nw >= 128 && nh >= 128) || (rect.width >= 128 && rect.height >= 128)) {
+                        out.push(src);
+                    }
+                }
+                return out;
             }"""
         )
         new_srcs = [s for s in candidates if s not in prev_srcs]
         if new_srcs:
-            target_src = new_srcs[-1]
-            if target_src.startswith("data:") and "," in target_src:
-                raw_bytes = base64.b64decode(target_src.split(",", 1)[1])
-                return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+            decoded = await _decode_image_src(page, new_srcs[-1])
+            if decoded is not None:
+                return decoded
 
+        # 2. Check <canvas> inside latest assistant turn
+        canvas_data = await page.evaluate(
+            """() => {
+                const turns = document.querySelectorAll('model-response, [data-message-author-role="model"], generated-image');
+                const root = turns.length > 0 ? turns[turns.length - 1] : document;
+                for (const c of root.querySelectorAll('canvas')) {
+                    if (c.width >= 128 && c.height >= 128) {
+                        try { return c.toDataURL('image/png'); } catch (e) {}
+                    }
+                }
+                return null;
+            }"""
+        )
+        if isinstance(canvas_data, str) and "," in canvas_data:
+            raw_bytes = base64.b64decode(canvas_data.split(",", 1)[1])
+            return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+
+        # 3. Near end of wait: try Download button or visible container screenshot fallback
+        if elapsed >= timeout_s - 10:
             try:
-                resp = await page.context.request.get(
-                    target_src,
-                    headers={"Referer": "https://gemini.google.com/"},
-                    timeout=30000,
-                )
-                if resp.ok:
-                    raw_bytes = await resp.body()
-                    if len(raw_bytes) > 1024:
-                        return Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                dl_btn = page.locator('model-response button[aria-label*="Download" i], generated-image button[aria-label*="Download" i]').last
+                if await dl_btn.is_visible(timeout=1000):
+                    async with page.expect_download(timeout=8000) as dl_info:
+                        await dl_btn.click()
+                    dl = await dl_info.value
+                    dl_path = await dl.path()
+                    if dl_path and os.path.exists(dl_path):
+                        with Image.open(dl_path) as im:
+                            return im.convert("RGB")
             except Exception:
                 pass
 
-            # Fallback: capture the rendered image element directly
-            try:
-                img_loc = page.locator(f'img[src="{target_src}"]').last
-                if await img_loc.is_visible(timeout=2000):
-                    shot_bytes = await img_loc.screenshot()
-                    return Image.open(io.BytesIO(shot_bytes)).convert("RGB")
-            except Exception:
-                pass
-    raise RuntimeError("Timed out waiting for Gemini Web generated image.")
+    raise RuntimeError(f"Timed out waiting for Gemini Web generated image after {timeout_s}s.")
+
+
+async def _submit_gemini_prompt(page, box, prompt_text: str) -> None:
+    await box.click()
+    await box.fill(prompt_text)
+    await asyncio.sleep(0.4)
+    await page.keyboard.press("Enter")
+    await asyncio.sleep(1.0)
+    try:
+        send_btn = page.locator('button[aria-label*="Send" i]').first
+        if await send_btn.is_visible(timeout=800) and not await send_btn.is_disabled():
+            await send_btn.click()
+    except Exception:
+        pass
 
 
 async def _generate_gemini_web_pair(page, source_jpeg: bytes) -> tuple[Image.Image, Image.Image]:
@@ -447,10 +548,8 @@ async def _generate_gemini_web_pair(page, source_jpeg: bytes) -> tuple[Image.Ima
         box = await _find_prompt_box(page, timeout_ms=8000)
         if not box:
             raise RuntimeError("Gemini Web prompt box not found for Version 1.")
-        await box.click()
-        await box.fill(V1_PROMPT)
-        await page.keyboard.press("Enter")
-        v1_img = await _extract_latest_generated_image(page, prev_srcs, timeout_s=90)
+        await _submit_gemini_prompt(page, box, V1_PROMPT)
+        v1_img = await _extract_latest_generated_image(page, prev_srcs, timeout_s=140)
 
         prev_srcs.update(
             await page.evaluate(
@@ -463,10 +562,8 @@ async def _generate_gemini_web_pair(page, source_jpeg: bytes) -> tuple[Image.Ima
         box2 = await _find_prompt_box(page, timeout_ms=8000)
         if not box2:
             raise RuntimeError("Gemini Web prompt box not found for Version 2.")
-        await box2.click()
-        await box2.fill(V2_PROMPT)
-        await page.keyboard.press("Enter")
-        v2_img = await _extract_latest_generated_image(page, prev_srcs, timeout_s=90)
+        await _submit_gemini_prompt(page, box2, V2_PROMPT)
+        v2_img = await _extract_latest_generated_image(page, prev_srcs, timeout_s=140)
 
         return v1_img, v2_img
     finally:
