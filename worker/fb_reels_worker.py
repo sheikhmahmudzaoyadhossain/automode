@@ -134,15 +134,70 @@ def create_safe_short_link(target_url: str, bridge_base_url: str = BRIDGE_BASE_U
     return bridge_url
 
 
+SAFE_PHOTOS_ROOT_DIR = BASE_DIR / "safe_photos"
+_PAIR_RE = re.compile(
+    r"^(?P<base>.+?)(?:\s*[-–—_]\s*(?:ভার্সন|version)\s*(?P<ver1>[12])|[_\-\s]+v(?P<ver2>[12]))$",
+    re.IGNORECASE,
+)
+
+
+def _parse_pair_info(path: Path) -> tuple[str, int] | None:
+    m = _PAIR_RE.match(path.stem.strip())
+    if not m:
+        return None
+    base = re.sub(r"\s+", " ", m.group("base").strip()).lower()
+    ver = int(m.group("ver1") or m.group("ver2"))
+    return base, ver
+
+
 def _find_unposted_safe_photo(posted_keys: set[str]) -> dict | None:
     SAFE_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
     exts = {".jpg", ".jpeg", ".png", ".webp"}
-    files = sorted(
-        [p for p in SAFE_PHOTOS_DIR.iterdir() if p.suffix.lower() in exts],
-        key=lambda p: p.name.lower(),
-    )
     manifest = load_manifest()
-    for p in files:
+
+    all_files: list[Path] = []
+    for folder in (SAFE_PHOTOS_ROOT_DIR, SAFE_PHOTOS_DIR):
+        if folder.exists():
+            all_files.extend(
+                sorted(
+                    [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts],
+                    key=lambda p: p.name.lower(),
+                )
+            )
+
+    # 1. Prioritize paired transformation photos (v1 + v2 -> single Reel)
+    pairs: dict[tuple[Path, str], dict[int, Path]] = {}
+    paired_paths: set[Path] = set()
+    for p in all_files:
+        info = _parse_pair_info(p)
+        if not info:
+            continue
+        base, ver = info
+        pairs.setdefault((p.parent, base), {})[ver] = p
+
+    for (_parent, base), versions in pairs.items():
+        if 1 in versions and 2 in versions:
+            p1, p2 = versions[1], versions[2]
+            paired_paths.update((p1, p2))
+            key = f"safe_pair:{base}"
+            if key in posted_keys:
+                continue
+            if not is_safe_content(p1.stem) or not is_safe_content(p2.stem):
+                continue
+            dest_url = (manifest.get(p1.name) or manifest.get(p2.name) or {}).get("destination_url") or SITE_BASE_URL
+            return {
+                "source_key": key,
+                "local_image_path": str(p1),
+                "image_paths": [str(p1), str(p2)],
+                "cleanup_image": False,
+                "comment_url": dest_url,
+                "image_url": f"{p1.name} + {p2.name}",
+            }
+
+    # 2. Fallback to unpaired single-photo files
+    for p in all_files:
+        if p in paired_paths:
+            continue
         key = f"safe_photo:{p.name}"
         if key in posted_keys or not is_safe_content(p.stem):
             continue
@@ -150,6 +205,7 @@ def _find_unposted_safe_photo(posted_keys: set[str]) -> dict | None:
         return {
             "source_key": key,
             "local_image_path": str(p),
+            "image_paths": [str(p)],
             "cleanup_image": False,
             "comment_url": dest_url,
             "image_url": p.name,
@@ -662,8 +718,8 @@ async def main():
     try:
         print(f"[FB_REELS] [3/6] Rendering 9:16 MP4 Reel into {tmp_mp4.name}...", flush=True)
         reel_meta = create_reel(
-            candidate["local_image_path"],
-            tmp_mp4.name,
+            image_paths=candidate.get("image_paths") or [candidate["local_image_path"]],
+            output_mp4=tmp_mp4.name,
         )
         print(f"[FB_REELS] [3/6] Rendered Reel: hook={reel_meta['hook_text']} | mp4={reel_meta['output_mp4']}", flush=True)
 

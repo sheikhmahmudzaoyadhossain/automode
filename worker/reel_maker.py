@@ -204,80 +204,139 @@ def render_banner_png(out_png: str, banner_text: str = BANNER_TEXT) -> None:
 
 
 def create_reel(
-    image_path: str | Path,
-    output_mp4: str | Path,
+    image_path: str | Path | None = None,
+    output_mp4: str | Path = "output_reel.mp4",
     title_hint: str = "",
     top_hook: str | None = None,
     duration_sec: int = DURATION_SEC,
     extra_images: list[str | Path] | None = None,
+    image_paths: list[str | Path] | None = None,
+    second_image_path: str | Path | None = None,
 ) -> dict:
     """
     Generate a dynamic ~8s 1080x1920 30fps MP4 Reel with:
-      - 3-cut multi-photo/crop switch + white flash punch transitions
-      - Rhythmic beat-shake + bass-pulse zoom
-      - Playwright-rendered white/red Bangla + color emoji pill banner
+      - 2-Photo Transformation Mode (v1 0-3.5s -> white-flash beat drop -> v2 3.5-8.0s beat-shake)
+        OR 3-cut multi-photo/crop switch for single images
+      - Playwright-rendered white/red Bangla + color emoji pill banner at 77% height
       - Trending MP3 audio from assets/music/
     """
-    if not is_safe_content(f"{Path(image_path).name} {title_hint}"):
-        raise ValueError(f"Blocked by SFW safety filter: {title_hint or image_path}")
+    resolved_paths: list[Path] = []
+    if image_paths:
+        resolved_paths = [Path(p) for p in image_paths if p]
+    else:
+        if image_path:
+            resolved_paths.append(Path(image_path))
+        if second_image_path:
+            resolved_paths.append(Path(second_image_path))
+        for p in extra_images or []:
+            if p:
+                resolved_paths.append(Path(p))
+
+    if not resolved_paths:
+        raise ValueError("At least one image path is required.")
+
+    for p in resolved_paths:
+        if not is_safe_content(f"{p.name} {title_hint}"):
+            raise ValueError(f"Blocked by SFW safety filter: {title_hint or p}")
 
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     output_mp4 = Path(output_mp4)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    # Prepare 3 visual cuts (use extra_images if provided, else 3 dynamic crops of image_path)
-    img_paths = [Path(image_path)] + [Path(p) for p in (extra_images or [])]
     cut_frames: list[str] = []
     banner_png = tempfile.NamedTemporaryFile(suffix=".png", delete=False).name
 
     try:
         render_banner_png(banner_png, BANNER_TEXT)
-
-        for idx in range(3):
-            src_p = img_paths[idx % len(img_paths)]
-            crop_mode = idx if len(img_paths) == 1 else (idx % 2)
-            with Image.open(src_p) as im:
-                frame = _compose_9_16_cut(im, crop_mode=crop_mode)
-            tmp_cut = tempfile.NamedTemporaryFile(suffix=".png", delete=False).name
-            frame.save(tmp_cut, "PNG")
-            cut_frames.append(tmp_cut)
-
-        seg_frames = int(SEGMENT_SEC * FPS)  # 81 frames per cut (~2.7s)
-        total_dur = 7.82  # 3 * 2.7 - 2 * 0.14 flash transitions
         music = pick_random_music()
 
-        # Beat-shake + rhythmic bass-pulse zoom expression per cut
-        shake_expr = (
-            f"scale=1080:1920,"
-            f"zoompan=z='1.04+0.045*abs(sin(on*0.26))':d={seg_frames}:"
-            f"x='iw/2-(iw/zoom/2)+7*sin(on*0.75)':"
-            f"y='ih/2-(ih/zoom/2)+5*cos(on*0.95)':s={WIDTH}x{HEIGHT}:fps={FPS},"
-            f"setpts=PTS-STARTPTS"
-        )
+        if len(resolved_paths) == 2:
+            # Paired Before -> Transform -> After (8.0s total)
+            for p in resolved_paths:
+                with Image.open(p) as im:
+                    frame = _compose_9_16_cut(im, crop_mode=0)
+                tmp_cut = tempfile.NamedTemporaryFile(suffix=".png", delete=False).name
+                frame.save(tmp_cut, "PNG")
+                cut_frames.append(tmp_cut)
 
-        # Inputs: 0,1,2 = 3 cuts; 3 = transparent banner PNG; 4 (optional) = trending music MP3
-        cmd = [
-            ffmpeg_exe, "-y",
-            "-loop", "1", "-t", str(SEGMENT_SEC), "-i", cut_frames[0],
-            "-loop", "1", "-t", str(SEGMENT_SEC), "-i", cut_frames[1],
-            "-loop", "1", "-t", str(SEGMENT_SEC), "-i", cut_frames[2],
-            "-loop", "1", "-t", str(total_dur), "-i", banner_png,
-        ]
+            seg1_dur = 3.64
+            seg2_dur = 4.50
+            seg1_frames = int(round(seg1_dur * FPS))  # 109 frames
+            seg2_frames = int(round(seg2_dur * FPS))  # 135 frames
+            total_dur = 8.00  # 3.64 + 4.50 - 0.14 flash xfade at 3.50s
 
-        filter_parts = [
-            f"[0:v]{shake_expr}[c0]",
-            f"[1:v]{shake_expr}[c1]",
-            f"[2:v]{shake_expr}[c2]",
-            "[c0][c1]xfade=transition=fadewhite:duration=0.14:offset=2.56[v01]",
-            "[v01][c2]xfade=transition=fadewhite:duration=0.14:offset=5.12[vbase]",
-            "[vbase][3:v]overlay=0:0:shortest=1,format=yuv420p[vout]",
-        ]
+            v1_expr = (
+                f"scale=1080:1920,"
+                f"zoompan=z='min(1.0+0.0012*on,1.13)+0.012*abs(sin(on*0.24))':d={seg1_frames}:"
+                f"x='iw/2-(iw/zoom/2)+2*sin(on*0.5)':"
+                f"y='ih/2-(ih/zoom/2)+2*cos(on*0.5)':s={WIDTH}x{HEIGHT}:fps={FPS},"
+                f"setpts=PTS-STARTPTS"
+            )
+            v2_expr = (
+                f"scale=1080:1920,"
+                f"zoompan=z='1.05+0.055*abs(sin(on*0.28))':d={seg2_frames}:"
+                f"x='iw/2-(iw/zoom/2)+8*sin(on*0.8)':"
+                f"y='ih/2-(ih/zoom/2)+6*cos(on*1.0)':s={WIDTH}x{HEIGHT}:fps={FPS},"
+                f"setpts=PTS-STARTPTS"
+            )
+
+            cmd = [
+                ffmpeg_exe, "-y",
+                "-loop", "1", "-t", str(seg1_dur), "-i", cut_frames[0],
+                "-loop", "1", "-t", str(seg2_dur), "-i", cut_frames[1],
+                "-loop", "1", "-t", str(total_dur), "-i", banner_png,
+            ]
+            filter_parts = [
+                f"[0:v]{v1_expr}[c0]",
+                f"[1:v]{v2_expr}[c1]",
+                "[c0][c1]xfade=transition=fadewhite:duration=0.14:offset=3.50[vbase]",
+                "[vbase][2:v]overlay=0:0:shortest=1,format=yuv420p[vout]",
+            ]
+            audio_idx = 3
+        else:
+            # Single-photo or 3+ photos: 3 dynamic cuts with flash transitions
+            for idx in range(3):
+                src_p = resolved_paths[idx % len(resolved_paths)]
+                crop_mode = idx if len(resolved_paths) == 1 else (idx % 2)
+                with Image.open(src_p) as im:
+                    frame = _compose_9_16_cut(im, crop_mode=crop_mode)
+                tmp_cut = tempfile.NamedTemporaryFile(suffix=".png", delete=False).name
+                frame.save(tmp_cut, "PNG")
+                cut_frames.append(tmp_cut)
+
+            seg_frames = int(SEGMENT_SEC * FPS)
+            total_dur = 7.82
+
+            shake_expr = (
+                f"scale=1080:1920,"
+                f"zoompan=z='1.04+0.045*abs(sin(on*0.26))':d={seg_frames}:"
+                f"x='iw/2-(iw/zoom/2)+7*sin(on*0.75)':"
+                f"y='ih/2-(ih/zoom/2)+5*cos(on*0.95)':s={WIDTH}x{HEIGHT}:fps={FPS},"
+                f"setpts=PTS-STARTPTS"
+            )
+
+            cmd = [
+                ffmpeg_exe, "-y",
+                "-loop", "1", "-t", str(SEGMENT_SEC), "-i", cut_frames[0],
+                "-loop", "1", "-t", str(SEGMENT_SEC), "-i", cut_frames[1],
+                "-loop", "1", "-t", str(SEGMENT_SEC), "-i", cut_frames[2],
+                "-loop", "1", "-t", str(total_dur), "-i", banner_png,
+            ]
+            filter_parts = [
+                f"[0:v]{shake_expr}[c0]",
+                f"[1:v]{shake_expr}[c1]",
+                f"[2:v]{shake_expr}[c2]",
+                "[c0][c1]xfade=transition=fadewhite:duration=0.14:offset=2.56[v01]",
+                "[v01][c2]xfade=transition=fadewhite:duration=0.14:offset=5.12[vbase]",
+                "[vbase][3:v]overlay=0:0:shortest=1,format=yuv420p[vout]",
+            ]
+            audio_idx = 4
 
         if music:
             cmd += ["-stream_loop", "-1", "-i", str(music)]
             fade_out_st = max(1.0, total_dur - 0.8)
             filter_parts.append(
-                f"[4:a]atrim=0:{total_dur:.2f},afade=t=in:st=0:d=0.4,"
+                f"[{audio_idx}:a]atrim=0:{total_dur:.2f},afade=t=in:st=0:d=0.4,"
                 f"afade=t=out:st={fade_out_st:.2f}:d=0.8,volume=0.95[aout]"
             )
             cmd += [
@@ -316,6 +375,7 @@ def create_reel(
         "caption": generate_seo_caption(),
         "duration_sec": round(total_dur, 2),
         "music": music.name if music else None,
+        "photo_count": len(resolved_paths),
     }
 
 
