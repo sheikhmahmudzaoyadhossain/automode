@@ -28,6 +28,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 from collect_safe_photos import collect_safe_photos, load_manifest
 from reel_maker import BASE_DIR, SAFE_PHOTOS_DIR, create_reel, is_safe_content
 
@@ -405,6 +410,7 @@ async def publish_reel_playwright(
         page = context.pages[0] if context.pages else await context.new_page()
 
         # 1. Open Facebook Reels Composer
+        print("[FB_REELS] [4/6] Opening Facebook Reels Composer...", flush=True)
         await page.goto("https://www.facebook.com/reels/create", wait_until="domcontentloaded", timeout=45000)
         await asyncio.sleep(4)
 
@@ -413,12 +419,14 @@ async def publish_reel_playwright(
             raise RuntimeError("Facebook session is not logged in. Run python worker/fb_session_init.py first.")
 
         # 2. Upload MP4 file
+        print(f"[FB_REELS] [4/6] Uploading MP4 to Reels Composer: {mp4_path}", flush=True)
         file_input = page.locator('input[type="file"]').first
         await file_input.wait_for(state="attached", timeout=20000)
         await file_input.set_input_files(mp4_path)
         await asyncio.sleep(4)
 
         # 3. Advance composer steps (Next -> Next -> Caption)
+        print("[FB_REELS] [4/6] Advancing composer steps...", flush=True)
         for _ in range(3):
             next_btn = page.locator('div[role="button"]:has-text("Next"), button:has-text("Next")').first
             try:
@@ -429,6 +437,7 @@ async def publish_reel_playwright(
                 break
 
         # 4. Fill Caption (NO external URL here)
+        print("[FB_REELS] [4/6] Filling SFW caption...", flush=True)
         caption_box = page.locator('div[role="textbox"][contenteditable="true"]').first
         await caption_box.wait_for(state="visible", timeout=15000)
         await caption_box.click()
@@ -436,6 +445,7 @@ async def publish_reel_playwright(
         await _human_delay(1.2, 2.0)
 
         # 5. Click Publish / Share
+        print("[FB_REELS] [4/6] Clicking Publish/Share...", flush=True)
         publish_btn = page.locator(
             'div[role="button"]:has-text("Publish"), div[role="button"]:has-text("Share"), button:has-text("Publish")'
         ).last
@@ -444,6 +454,7 @@ async def publish_reel_playwright(
         await asyncio.sleep(12)
 
         # 6. Open newly published Reel and run post-publish steps in exact order
+        print(f"[FB_REELS] [5/6] Opening {page_url.rstrip('/')}/reels/ for first comment...", flush=True)
         try:
             await page.goto(f"{page_url.rstrip('/')}/reels/", wait_until="domcontentloaded", timeout=30000)
             await _human_delay(3.5, 5.0)
@@ -478,41 +489,51 @@ async def main():
     force = "--force" in sys.argv
     dry_run = "--dry-run" in sys.argv
 
+    print(f"[FB_REELS] [1/6] Loading automation_settings (force={force}, dry_run={dry_run})...", flush=True)
     settings_rows = sb_fetch("automation_settings?id=eq.1&limit=1")
     if not settings_rows:
         raise RuntimeError("automation_settings (id=1) not found.")
     settings = settings_rows[0]
+    print(
+        f"[FB_REELS] [1/6] Settings loaded: enabled={settings.get('fb_reels_enabled')}, "
+        f"source={settings.get('fb_reels_source')}, page={settings.get('fb_page_url')}",
+        flush=True,
+    )
 
     if not settings.get("fb_reels_enabled") and not force and not dry_run:
-        print("[FB_REELS] Skipped (fb_reels_enabled is OFF).")
+        print("[FB_REELS] Skipped (fb_reels_enabled is OFF).", flush=True)
         return
 
-    history_rows = sb_fetch("fb_reels_history?select=source_key") or []
+    history_rows = sb_fetch("fb_reels_history?status=eq.published&select=source_key") or []
     posted_keys = {r["source_key"] for r in history_rows}
 
     source_mode = settings.get("fb_reels_source") or "safe_photos"
+    print(f"[FB_REELS] [2/6] Fetching next unposted photo (source={source_mode}, posted={len(posted_keys)})...", flush=True)
     candidate = pick_next_image(source_mode, posted_keys)
     if not candidate:
         add_log("SCHEDULER", "info", f"FB Auto-Reels: no unposted SFW images found (source={source_mode}).")
         return
+    print(f"[FB_REELS] [2/6] Selected image: {candidate['source_key']} -> {candidate['image_url']}", flush=True)
 
     tmp_mp4 = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp_mp4.close()
 
     try:
+        print(f"[FB_REELS] [3/6] Rendering 9:16 MP4 Reel into {tmp_mp4.name}...", flush=True)
         reel_meta = create_reel(
             candidate["local_image_path"],
             tmp_mp4.name,
         )
-        print("Rendered sample Reel:", reel_meta)
+        print(f"[FB_REELS] [3/6] Rendered Reel: hook={reel_meta['hook_text']} | mp4={reel_meta['output_mp4']}", flush=True)
 
         if dry_run:
-            print("Dry run complete — temp MP4 kept at:", tmp_mp4.name)
+            print("[FB_REELS] Dry run complete — temp MP4 kept at:", tmp_mp4.name, flush=True)
             return
 
         page_url = settings.get("fb_page_url") or "https://www.facebook.com/dekhbinaki"
         bridge_domain = (settings.get("bridge_base_url") or BRIDGE_BASE_URL).strip().rstrip("/")
         short_comment_url = create_safe_short_link(candidate["comment_url"], bridge_domain)
+        print(f"[FB_REELS] [4/6] First-comment Safe-Bridge URL: {short_comment_url}", flush=True)
         pub_result = await publish_reel_playwright(
             tmp_mp4.name,
             reel_meta["caption"],
