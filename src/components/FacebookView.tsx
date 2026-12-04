@@ -11,6 +11,32 @@ interface FacebookViewProps {
   onDeleteSafePhoto: (id: string) => Promise<void>;
   onSyncSafePhotos: () => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
+  onDeleteReelHistory: (id: string) => Promise<void>;
+}
+
+function resolveHistoryThumbnail(
+  imageUrl: string | undefined,
+  sourceKey: string | undefined,
+  safePhotos: SafePhotoSyncItem[]
+): string | null {
+  const raw = (imageUrl || '').trim();
+  if (/^https?:\/\//i.test(raw)) return raw;
+
+  const byName = new Map(safePhotos.map((p) => [p.filename, p.r2_url]));
+  if (raw) {
+    const parts = raw.split(/\s+\+\s+/).map((s) => s.trim()).filter(Boolean);
+    for (const part of parts) {
+      const hit = byName.get(part);
+      if (hit) return hit;
+    }
+  }
+
+  if (sourceKey?.startsWith('safe_pair:')) {
+    const base = sourceKey.slice('safe_pair:'.length).trim().toLowerCase();
+    const matched = safePhotos.find((p) => p.filename.toLowerCase().startsWith(base));
+    if (matched) return matched.r2_url;
+  }
+  return null;
 }
 
 export function FacebookView({
@@ -22,6 +48,7 @@ export function FacebookView({
   onDeleteSafePhoto,
   onSyncSafePhotos,
   onTriggerPhotoScrape,
+  onDeleteReelHistory,
 }: FacebookViewProps) {
   const [enabled, setEnabled] = useState(settings?.fb_reels_enabled ?? false);
   const [times, setTimes] = useState(
@@ -49,6 +76,8 @@ export function FacebookView({
   const [uploadingSafe, setUploadingSafe] = useState(false);
   const [syncingSafe, setSyncingSafe] = useState(false);
   const [deletingSafeId, setDeletingSafeId] = useState<string | null>(null);
+  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
   const [dragOverSafe, setDragOverSafe] = useState(false);
   const safeFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -86,6 +115,15 @@ export function FacebookView({
       await onSyncSafePhotos();
     } finally {
       setSyncingSafe(false);
+    }
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    setDeletingHistoryId(id);
+    try {
+      await onDeleteReelHistory(id);
+    } finally {
+      setDeletingHistoryId(null);
     }
   };
 
@@ -513,6 +551,7 @@ export function FacebookView({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800/80 bg-[#0b1120] text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               <tr>
+                <th className="px-4 py-3">Photo</th>
                 <th className="px-4 py-3">Hook Text</th>
                 <th className="px-4 py-3">First Comment Link</th>
                 <th className="px-4 py-3">Status</th>
@@ -523,49 +562,86 @@ export function FacebookView({
             <tbody className="divide-y divide-slate-800/60">
               {history.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                    No Reels published yet. Drop SFW images into <code className="text-slate-300">assets/safe_photos/</code> and run <code className="text-slate-300">worker/fb_reels_worker.py</code>.
+                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                    No Reels published yet. Drop SFW images into <code className="text-slate-300">safe_photos/</code> and run <code className="text-slate-300">worker/fb_reels_worker.py</code>.
                   </td>
                 </tr>
               ) : (
-                history.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-800/25">
-                    <td className="px-4 py-3 font-medium text-slate-200">{item.hook_text}</td>
-                    <td className="max-w-[200px] truncate px-4 py-3 font-mono text-[11px] text-emerald-400">
-                      {item.first_comment_url}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                          item.status === 'published'
-                            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                            : item.status === 'failed'
-                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
-                            : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
-                      {new Date(item.created_at).toLocaleString()}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {item.fb_reel_url ? (
-                        <a
-                          href={item.fb_reel_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-blue-400 hover:underline"
+                history.map((item) => {
+                  const thumbUrl = !brokenThumbs[item.id]
+                    ? resolveHistoryThumbnail(item.image_url, item.source_key, safePhotos)
+                    : null;
+                  const isFailed = item.status?.toLowerCase() === 'failed';
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-800/25">
+                      <td className="px-4 py-2.5">
+                        <div className="flex h-12 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-[#090d16] sm:h-14 sm:w-10">
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={item.hook_text || 'Reel source'}
+                              loading="lazy"
+                              onError={() =>
+                                setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
+                              }
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <Film className="h-4 w-4 text-slate-500" />
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-200">{item.hook_text}</td>
+                      <td className="max-w-[200px] truncate px-4 py-3 font-mono text-[11px] text-emerald-400">
+                        {item.first_comment_url}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                            item.status?.toLowerCase() === 'published'
+                              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                              : isFailed
+                              ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
+                              : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                          }`}
                         >
-                          View <ExternalLink className="h-3 w-3" />
-                        </a>
-                      ) : (
-                        <span className="text-slate-600">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                          {item.status}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
+                        {new Date(item.created_at).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {item.fb_reel_url ? (
+                            <a
+                              href={item.fb_reel_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-blue-400 hover:underline"
+                            >
+                              View <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : (
+                            !isFailed && <span className="text-slate-600">—</span>
+                          )}
+                          {isFailed && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteHistory(item.id)}
+                              disabled={deletingHistoryId === item.id}
+                              title="Delete failed Reel record"
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {deletingHistoryId === item.id ? '...' : 'Delete'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

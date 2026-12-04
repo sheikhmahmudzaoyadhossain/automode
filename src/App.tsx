@@ -622,6 +622,24 @@ export function App() {
                 );
                 await refreshAll();
               }}
+              onDeleteReelHistory={async (id) => {
+                const { error } = await supabase
+                  .from('fb_reels_history')
+                  .delete()
+                  .eq('id', id)
+                  .eq('status', 'failed');
+                if (error) {
+                  showToast(error.message, 'error');
+                  return;
+                }
+                setFbReelsHistory((prev) => prev.filter((r) => r.id !== id));
+                await supabase.from('automation_logs').insert({
+                  stage: 'SCHEDULER',
+                  level: 'info',
+                  message: `Deleted failed Reel history item (${id}).`,
+                });
+                showToast('Deleted failed Reel record.', 'success');
+              }}
             />
           )}
 
