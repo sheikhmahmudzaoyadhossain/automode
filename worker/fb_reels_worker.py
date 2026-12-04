@@ -60,7 +60,7 @@ SITE_BASE_URL = ENV.get("SITE_BASE_URL", "https://dekhbi-naki.pages.dev").rstrip
 BRIDGE_BASE_URL = ENV.get("BRIDGE_BASE_URL", "https://automode-7be.pages.dev").rstrip("/")
 
 
-def sb_fetch(path: str, method: str = "GET", body: dict | list | None = None):
+def sb_fetch(path: str, method: str = "GET", body: dict | list | None = None, prefer: str = "return=representation"):
     if not SUPABASE_URL or not SERVICE_KEY:
         raise RuntimeError("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env")
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -72,12 +72,24 @@ def sb_fetch(path: str, method: str = "GET", body: dict | list | None = None):
             "apikey": SERVICE_KEY,
             "Authorization": f"Bearer {SERVICE_KEY}",
             "Content-Type": "application/json",
-            "Prefer": "return=representation",
+            "Prefer": prefer,
         },
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         raw = resp.read().decode("utf-8")
         return json.loads(raw) if raw else None
+
+
+def upsert_reel_history(payload: dict) -> None:
+    """Upsert into fb_reels_history on source_key so retries never throw 409 Conflict."""
+    prefer = "resolution=merge-duplicates,return=representation"
+    try:
+        sb_fetch("fb_reels_history?on_conflict=source_key", "POST", payload, prefer=prefer)
+    except urllib.error.HTTPError:
+        fallback = dict(payload)
+        for col in ("comment_posted", "comment_pinned", "comments_locked"):
+            fallback.pop(col, None)
+        sb_fetch("fb_reels_history?on_conflict=source_key", "POST", fallback, prefer=prefer)
 
 
 def add_log(stage: str, level: str, message: str):
@@ -229,13 +241,28 @@ async def _first_visible(root, selectors: list[str], timeout_ms: int = 3500, use
 
 
 async def _post_first_comment(page, target_url: str) -> bool:
-    """Post the Page's first comment with the Bangla CTA and destination link."""
+    """Open comment drawer if needed and post the Page's first comment with Bangla CTA + link."""
     comment_selectors = [
         'div[role="textbox"][contenteditable="true"][aria-label*="comment" i]',
         'div[role="textbox"][contenteditable="true"][aria-label*="Write a comment" i]',
         'div[role="textbox"][contenteditable="true"]',
     ]
-    comment_box = await _first_visible(page, comment_selectors, timeout_ms=6000)
+    comment_box = await _first_visible(page, comment_selectors, timeout_ms=4000)
+    if not comment_box:
+        comment_icon = await _first_visible(
+            page,
+            [
+                'div[role="button"][aria-label*="Comment" i]',
+                'div[role="button"][aria-label*="কমেন্ট"]',
+                'span:has-text("Comment")',
+            ],
+            timeout_ms=4000,
+        )
+        if comment_icon:
+            await comment_icon.click()
+            await _human_delay(1.5, 2.5)
+            comment_box = await _first_visible(page, comment_selectors, timeout_ms=6000)
+
     if not comment_box:
         add_log("SCHEDULER", "warn", "comment_posted: skipped (comment input box not found).")
         return False
@@ -383,13 +410,33 @@ async def _lock_reel_comments(page) -> bool:
     return True
 
 
+async def _wait_enabled_and_click(page, selectors: list[str], timeout_s: float = 25.0, use_last: bool = False) -> bool:
+    """Wait until a matching button is visible AND enabled (aria-disabled != 'true'), then click."""
+    deadline = asyncio.get_event_loop().time() + timeout_s
+    while asyncio.get_event_loop().time() < deadline:
+        for sel in selectors:
+            try:
+                loc = page.locator(sel)
+                btn = loc.last if use_last else loc.first
+                if await btn.is_visible(timeout=500):
+                    aria_dis = await btn.get_attribute("aria-disabled")
+                    is_dis = await btn.is_disabled()
+                    if aria_dis != "true" and not is_dis:
+                        await btn.click()
+                        return True
+            except Exception:
+                continue
+        await asyncio.sleep(0.8)
+    return False
+
+
 async def publish_reel_playwright(
     mp4_path: str,
     caption: str,
     first_comment_url: str,
     page_url: str,
 ) -> dict:
-    """Publish MP4 to Facebook Reels via persistent Playwright session, then comment, pin, and lock."""
+    """Switch to Page profile, publish MP4 to Facebook Reels via Playwright, then comment, pin, and lock."""
     from playwright.async_api import async_playwright
 
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
@@ -400,6 +447,7 @@ async def publish_reel_playwright(
         "comments_locked": False,
     }
     target_url = first_comment_url or SITE_BASE_URL
+    debug_dir = BASE_DIR / "worker"
 
     async with async_playwright() as pw:
         context = await pw.chromium.launch_persistent_context(
@@ -408,6 +456,30 @@ async def publish_reel_playwright(
             viewport={"width": 1280, "height": 900},
         )
         page = context.pages[0] if context.pages else await context.new_page()
+
+        # 0. Visit Page first and ensure active session is switched into the Dekhbi Naki Page profile
+        print(f"[FB_REELS] [4/6] Checking active Page profile on {page_url}...", flush=True)
+        await page.goto(page_url, wait_until="domcontentloaded", timeout=45000)
+        await asyncio.sleep(3)
+
+        if "login" in page.url.lower():
+            await context.close()
+            raise RuntimeError("Facebook session is not logged in. Run python worker/fb_session_init.py first.")
+
+        switch_btn = await _first_visible(
+            page,
+            [
+                'div[role="button"]:has-text("Switch Now")',
+                'div[role="button"]:has-text("Switch")',
+                'button:has-text("Switch Now")',
+                'button:has-text("Switch")',
+            ],
+            timeout_ms=3500,
+        )
+        if switch_btn:
+            print("[FB_REELS] [4/6] Switching into Dekhbi Naki Page profile...", flush=True)
+            await switch_btn.click()
+            await asyncio.sleep(4)
 
         # 1. Open Facebook Reels Composer
         print("[FB_REELS] [4/6] Opening Facebook Reels Composer...", flush=True)
@@ -418,23 +490,24 @@ async def publish_reel_playwright(
             await context.close()
             raise RuntimeError("Facebook session is not logged in. Run python worker/fb_session_init.py first.")
 
-        # 2. Upload MP4 file
+        # 2. Upload MP4 file and wait for preview/Next to become enabled
         print(f"[FB_REELS] [4/6] Uploading MP4 to Reels Composer: {mp4_path}", flush=True)
         file_input = page.locator('input[type="file"]').first
         await file_input.wait_for(state="attached", timeout=20000)
         await file_input.set_input_files(mp4_path)
-        await asyncio.sleep(4)
+        await asyncio.sleep(3)
 
-        # 3. Advance composer steps (Next -> Next -> Caption)
+        # 3. Advance composer steps (wait until Next is genuinely enabled before each click)
         print("[FB_REELS] [4/6] Advancing composer steps...", flush=True)
-        for _ in range(3):
-            next_btn = page.locator('div[role="button"]:has-text("Next"), button:has-text("Next")').first
-            try:
-                if await next_btn.is_visible(timeout=4000):
-                    await next_btn.click()
-                    await _human_delay(2.0, 3.0)
-            except Exception:
+        for step_idx in range(3):
+            clicked = await _wait_enabled_and_click(
+                page,
+                ['div[role="button"]:has-text("Next")', 'button:has-text("Next")'],
+                timeout_s=20.0 if step_idx == 0 else 6.0,
+            )
+            if not clicked:
                 break
+            await _human_delay(2.0, 3.0)
 
         # 4. Fill Caption (NO external URL here)
         print("[FB_REELS] [4/6] Filling SFW caption...", flush=True)
@@ -444,14 +517,52 @@ async def publish_reel_playwright(
         await caption_box.fill(caption)
         await _human_delay(1.2, 2.0)
 
-        # 5. Click Publish / Share
-        print("[FB_REELS] [4/6] Clicking Publish/Share...", flush=True)
-        publish_btn = page.locator(
-            'div[role="button"]:has-text("Publish"), div[role="button"]:has-text("Share"), button:has-text("Publish")'
-        ).last
-        await publish_btn.wait_for(state="visible", timeout=15000)
-        await publish_btn.click()
-        await asyncio.sleep(12)
+        # Save pre-publish debug screenshot
+        try:
+            await page.screenshot(path=str(debug_dir / "debug_reels_before_publish.png"))
+        except Exception:
+            pass
+
+        # 5. Wait until Publish/Share is enabled, click it, and wait up to 25s for redirect/confirmation
+        print("[FB_REELS] [4/6] Waiting for Publish/Share button to be enabled...", flush=True)
+        pub_clicked = await _wait_enabled_and_click(
+            page,
+            [
+                'div[role="button"]:has-text("Publish")',
+                'div[role="button"]:has-text("Share")',
+                'button:has-text("Publish")',
+            ],
+            timeout_s=25.0,
+            use_last=True,
+        )
+        if not pub_clicked:
+            try:
+                await page.screenshot(path=str(debug_dir / "debug_reels_publish.png"))
+            except Exception:
+                pass
+            await context.close()
+            raise RuntimeError("Publish/Share button never became enabled in Reels Composer.")
+
+        print("[FB_REELS] [4/6] Publish clicked; waiting up to 25s for confirmation/redirect...", flush=True)
+        for _ in range(25):
+            await asyncio.sleep(1)
+            if "/reels/create" not in page.url:
+                break
+            try:
+                body_txt = (await page.locator("body").inner_text(timeout=500)).lower()
+                if any(k in body_txt for k in ("your reel is being processed", "your reel was published", "reel shared")):
+                    break
+            except Exception:
+                pass
+
+        try:
+            await page.screenshot(path=str(debug_dir / "debug_reels_publish.png"))
+        except Exception:
+            pass
+
+        # Wait 16s after confirmed publish so Facebook indexes the Reel on /reels/
+        print("[FB_REELS] [5/6] Waiting 16s for Reel indexing before opening /reels/...", flush=True)
+        await asyncio.sleep(16)
 
         # 6. Open newly published Reel and run post-publish steps in exact order
         print(f"[FB_REELS] [5/6] Opening {page_url.rstrip('/')}/reels/ for first comment...", flush=True)
@@ -554,13 +665,7 @@ async def main():
             "comments_locked": pub_result["comments_locked"],
             "status": "published",
         }
-        try:
-            sb_fetch("fb_reels_history", "POST", history_payload)
-        except urllib.error.HTTPError:
-            # Fallback if Supabase table hasn't been migrated with the 3 boolean columns yet
-            for col in ("comment_posted", "comment_pinned", "comments_locked"):
-                history_payload.pop(col, None)
-            sb_fetch("fb_reels_history", "POST", history_payload)
+        upsert_reel_history(history_payload)
 
         if candidate.get("fb_photo_id"):
             try:
@@ -585,9 +690,7 @@ async def main():
     except Exception as exc:
         if not dry_run:
             try:
-                sb_fetch(
-                    "fb_reels_history",
-                    "POST",
+                upsert_reel_history(
                     {
                         "source_key": candidate["source_key"],
                         "image_url": candidate["image_url"],
@@ -596,7 +699,7 @@ async def main():
                         "first_comment_url": candidate["comment_url"],
                         "status": "failed",
                         "error_message": str(exc),
-                    },
+                    }
                 )
             except Exception:
                 pass
