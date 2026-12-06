@@ -59,7 +59,38 @@ async def _human_delay(min_s: float = 0.5, max_s: float = 1.0):
     await asyncio.sleep(random.uniform(min_s, max_s))
 
 
-async def _click_first_visible(page, selectors: list[str], timeout_ms: int = 5000) -> bool:
+async def _safe_count(locator) -> int:
+    try:
+        return await locator.count()
+    except Exception:
+        return 0
+
+
+async def _safe_visible(locator, timeout_ms: int = 2000) -> bool:
+    try:
+        return await locator.is_visible(timeout=timeout_ms)
+    except Exception:
+        return False
+
+
+def _ensure_active_page(context, current_page):
+    try:
+        if current_page and not current_page.is_closed():
+            return current_page
+    except Exception:
+        pass
+    try:
+        open_pages = [p for p in context.pages if not p.is_closed()]
+        if open_pages:
+            return open_pages[-1]
+    except Exception:
+        pass
+    raise RuntimeError("Instagram browser page/context was closed unexpectedly.")
+
+
+async def _click_first_visible(page, selectors: list[str], timeout_ms: int = 4500) -> bool:
+    if page.is_closed():
+        return False
     for sel in selectors:
         try:
             loc = page.locator(sel).first
@@ -69,6 +100,60 @@ async def _click_first_visible(page, selectors: list[str], timeout_ms: int = 500
         except Exception:
             continue
     return False
+
+
+async def _is_create_dialog_open(page) -> bool:
+    for sel in (
+        'div[role="dialog"]:has-text("Create new post")',
+        'div[role="dialog"]:has-text("Drag photos and videos here")',
+        'div[role="dialog"] button:has-text("Select from computer")',
+        'div[role="dialog"] input[type="file"]',
+    ):
+        if await _safe_visible(page.locator(sel).first, timeout_ms=1000):
+            return True
+    return False
+
+
+async def _attach_reel_file(context, page, mp4_path: str):
+    """Attach MP4 file reliably via direct input[type=file] or expect_file_chooser fallback."""
+    last_err: Exception | None = None
+    for attempt in range(2):
+        page = _ensure_active_page(context, page)
+        try:
+            # 1. Try direct input[type="file"] inside dialog first, then page-wide
+            for input_sel in ('div[role="dialog"] input[type="file"]', 'form input[type="file"]', 'input[type="file"]'):
+                file_input = page.locator(input_sel).first
+                if await _safe_count(file_input) > 0:
+                    await file_input.set_input_files(mp4_path)
+                    await asyncio.sleep(1.5)
+                    return page
+
+            # 2. Fallback: click "Select from computer" with expect_file_chooser
+            select_btn = None
+            for btn_sel in (
+                'div[role="dialog"] button:has-text("Select from computer")',
+                'div[role="dialog"] button:has-text("Select From Computer")',
+                'button:has-text("Select from computer")',
+            ):
+                loc = page.locator(btn_sel).first
+                if await _safe_visible(loc, timeout_ms=3000):
+                    select_btn = loc
+                    break
+
+            if select_btn is not None:
+                async with page.expect_file_chooser(timeout=10000) as fc_info:
+                    await select_btn.click()
+                fc = await fc_info.value
+                await fc.set_files(mp4_path)
+                await asyncio.sleep(1.5)
+                return page
+
+            last_err = RuntimeError("Could not find file input or 'Select from computer' button in Create modal.")
+        except Exception as exc:
+            last_err = exc
+        await asyncio.sleep(1.0)
+
+    raise RuntimeError(f"Failed to attach video file to Instagram Create modal: {last_err}")
 
 
 async def publish_ig_reel_playwright(
@@ -104,7 +189,7 @@ async def publish_ig_reel_playwright(
             logged_in = await has_ig_session(context)
             if not logged_in:
                 login_field = page.locator('input[name="username"]').first
-                if await login_field.is_visible(timeout=2000):
+                if await _safe_visible(login_field, timeout_ms=2000):
                     raise RuntimeError(
                         "Instagram session is not logged in. Run: python worker/ig_session_init.py --login"
                     )
@@ -116,59 +201,54 @@ async def publish_ig_reel_playwright(
                 pass
 
             # Open Create dialog
-            opened = await _click_first_visible(
-                page,
-                [
-                    'a:has(svg[aria-label="New post"])',
-                    'svg[aria-label="New post"]',
-                    'a[role="link"]:has-text("Create")',
-                    'span:has-text("Create")',
-                ],
-                timeout_ms=5000,
-            )
-            if not opened:
-                raise RuntimeError("Could not locate Instagram 'Create' button.")
-            await _human_delay(1.0, 1.8)
+            if not await _is_create_dialog_open(page):
+                opened = await _click_first_visible(
+                    page,
+                    [
+                        'a:has(svg[aria-label="New post"])',
+                        'svg[aria-label="New post"]',
+                        'a[role="link"]:has-text("Create")',
+                        'nav span:has-text("Create")',
+                    ],
+                    timeout_ms=5000,
+                )
+                if not opened:
+                    raise RuntimeError("Could not locate Instagram 'Create' button.")
+                await _human_delay(0.8, 1.4)
 
-            # If Create opens a submenu with "Post", click it
-            await _click_first_visible(
-                page,
-                [
-                    'a:has-text("Post")',
-                    'span:has-text("Post")',
-                ],
-                timeout_ms=2000,
-            )
-            await _human_delay(1.0, 1.5)
-
-            # Upload video file
-            file_input = page.locator('input[type="file"]').first
-            if await file_input.count() > 0:
-                await file_input.set_input_files(mp4_path)
-            else:
-                async with page.expect_file_chooser(timeout=10000) as fc_info:
+                # Only click "Post" submenu if the Create modal hasn't opened yet
+                if not await _is_create_dialog_open(page):
                     await _click_first_visible(
                         page,
                         [
-                            'button:has-text("Select from computer")',
-                            'button:has-text("Select From Computer")',
+                            'a[role="menuitem"]:has-text("Post")',
+                            'div[role="menu"] a:has-text("Post")',
+                            'div[role="menu"] span:has-text("Post")',
                         ],
-                        timeout_ms=4000,
+                        timeout_ms=2000,
                     )
-                fc = await fc_info.value
-                await fc.set_files(mp4_path)
+                    await _human_delay(0.8, 1.2)
 
-            await _human_delay(2.5, 4.0)
+            page = _ensure_active_page(context, page)
+            add_log("SCHEDULER", "info", "IG Reel [1/5]: modal opened")
+
+            # Upload video file
+            page = await _attach_reel_file(context, page, mp4_path)
+            add_log("SCHEDULER", "info", "IG Reel [2/5]: file attached")
+            await _human_delay(1.8, 2.8)
 
             # Dismiss "Video posts are now shared as reels" OK modal if shown
+            page = _ensure_active_page(context, page)
             await _click_first_visible(
                 page,
-                ['button:has-text("OK")'],
+                ['div[role="dialog"] button:has-text("OK")', 'button:has-text("OK")'],
                 timeout_ms=2500,
             )
 
             # Click Next (Crop -> Edit -> Caption) up to 2 times
+            next_clicks = 0
             for _ in range(2):
+                page = _ensure_active_page(context, page)
                 clicked_next = await _click_first_visible(
                     page,
                     [
@@ -179,10 +259,14 @@ async def publish_ig_reel_playwright(
                     timeout_ms=6000,
                 )
                 if clicked_next:
-                    await _human_delay(1.5, 2.5)
+                    next_clicks += 1
+                    await _human_delay(1.2, 2.0)
+            add_log("SCHEDULER", "info", f"IG Reel [3/5]: next/crop/trim ({next_clicks} step(s))")
 
             # Fill caption
+            page = _ensure_active_page(context, page)
             caption_text = f"{caption}\n\n🔗 {comment_url}".strip()
+            caption_set = False
             for cap_sel in (
                 'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
                 'div[role="dialog"] textarea[aria-label*="caption" i]',
@@ -190,16 +274,19 @@ async def publish_ig_reel_playwright(
             ):
                 loc = page.locator(cap_sel).first
                 try:
-                    if await loc.is_visible(timeout=4000):
+                    if await _safe_visible(loc, timeout_ms=4000):
                         await loc.click()
                         await loc.fill(caption_text)
+                        caption_set = True
                         break
                 except Exception:
                     continue
+            add_log("SCHEDULER", "info", f"IG Reel [4/5]: caption & hashtags set (ok={caption_set})")
 
-            await _human_delay(1.0, 1.8)
+            await _human_delay(0.8, 1.4)
 
             # Click Share
+            page = _ensure_active_page(context, page)
             shared = await _click_first_visible(
                 page,
                 [
@@ -211,23 +298,23 @@ async def publish_ig_reel_playwright(
             )
             if not shared:
                 raise RuntimeError("Could not locate Instagram 'Share' button.")
+            add_log("SCHEDULER", "info", "IG Reel [5/5]: share clicked")
 
             # Wait for share confirmation
             confirmed = False
             for _ in range(50):
                 await asyncio.sleep(1.5)
+                if page.is_closed():
+                    break
                 for done_sel in (
                     'span:has-text("Your reel has been shared")',
                     'span:has-text("Your post has been shared")',
                     'h3:has-text("Reel shared")',
                     'h3:has-text("Post shared")',
                 ):
-                    try:
-                        if await page.locator(done_sel).first.is_visible(timeout=500):
-                            confirmed = True
-                            break
-                    except Exception:
-                        pass
+                    if await _safe_visible(page.locator(done_sel).first, timeout_ms=400):
+                        confirmed = True
+                        break
                 if confirmed:
                     break
 
@@ -236,12 +323,12 @@ async def publish_ig_reel_playwright(
 
             # Try to capture latest reel URL from profile
             target_profile = profile_url.strip() or "https://www.instagram.com/"
-            if target_profile != "https://www.instagram.com/":
+            if target_profile != "https://www.instagram.com/" and not page.is_closed():
                 try:
                     await page.goto(target_profile, wait_until="domcontentloaded")
-                    await asyncio.sleep(3)
+                    await asyncio.sleep(2.5)
                     reel_link = page.locator('a[href*="/reel/"]').first
-                    if await reel_link.count() > 0:
+                    if await _safe_count(reel_link) > 0:
                         href = await reel_link.get_attribute("href")
                         if href:
                             result["reel_url"] = (
@@ -445,6 +532,15 @@ async def main():
             add_log("SCHEDULER", "error", f"IG Reel failed: {exc}")
         raise
     finally:
+        if target_source_key:
+            try:
+                sb_fetch(
+                    "automation_settings?id=eq.1",
+                    "PATCH",
+                    {"manual_reel_trigger": "", "manual_reel_source_key": ""},
+                )
+            except Exception:
+                pass
         if candidate["cleanup_image"] and os.path.exists(candidate["local_image_path"]):
             os.remove(candidate["local_image_path"])
         if not dry_run and os.path.exists(tmp_mp4.name):

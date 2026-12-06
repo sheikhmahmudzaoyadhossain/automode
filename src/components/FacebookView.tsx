@@ -197,6 +197,7 @@ export function FacebookView({
 
   // Manual post & unified delete state
   const [postingTarget, setPostingTarget] = useState<'facebook' | 'instagram' | 'both' | null>(null);
+  const [postingSourceKey, setPostingSourceKey] = useState<string | null>(null);
   const [syncingHistory, setSyncingHistory] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
@@ -313,10 +314,12 @@ export function FacebookView({
 
   const handleManualPost = async (platform: 'facebook' | 'instagram' | 'both', sourceKey?: string) => {
     setPostingTarget(platform);
+    setPostingSourceKey(sourceKey || null);
     try {
       await onManualPostReel(platform, sourceKey);
     } finally {
       setPostingTarget(null);
+      setPostingSourceKey(null);
     }
   };
 
@@ -1139,16 +1142,26 @@ export function FacebookView({
 
                       <div className="inline-flex items-center gap-1">
                         <span className="font-semibold text-fuchsia-300">IG:</span>
-                        {!row.ig ? (
+                        {!row.ig || row.ig.status?.toLowerCase() === 'failed' ? (
                           <button
                             type="button"
-                            disabled={postingTarget !== null || (manualTrigger === 'instagram' && manualSourceKey === row.source_key)}
+                            disabled={
+                              postingTarget !== null ||
+                              (manualTrigger === 'instagram' && manualSourceKey === row.source_key)
+                            }
                             onClick={() => void handleManualPost('instagram', row.source_key)}
-                            title="Click to publish this reel to Instagram"
-                            className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/10 px-2 py-0.5 font-bold text-fuchsia-300 transition hover:bg-fuchsia-500/20 disabled:opacity-60"
+                            title={row.ig?.error_message || 'Click to publish this reel to Instagram'}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-bold transition disabled:opacity-60 ${
+                              row.ig?.status?.toLowerCase() === 'failed'
+                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                                : 'border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300 hover:bg-fuchsia-500/20'
+                            }`}
                           >
-                            {manualTrigger === 'instagram' && manualSourceKey === row.source_key
+                            {(postingTarget === 'instagram' && postingSourceKey === row.source_key) ||
+                            (manualTrigger === 'instagram' && manualSourceKey === row.source_key)
                               ? 'POSTING IG...'
+                              : row.ig?.status?.toLowerCase() === 'failed'
+                              ? 'FAILED (Retry IG)'
                               : 'NOT POSTED'}
                           </button>
                         ) : (
@@ -1289,16 +1302,26 @@ export function FacebookView({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-col items-start gap-1">
-                          {!row.ig ? (
+                          {!row.ig || row.ig.status?.toLowerCase() === 'failed' ? (
                             <button
                               type="button"
-                              disabled={postingTarget !== null || (manualTrigger === 'instagram' && manualSourceKey === row.source_key)}
+                              disabled={
+                                postingTarget !== null ||
+                                (manualTrigger === 'instagram' && manualSourceKey === row.source_key)
+                              }
                               onClick={() => void handleManualPost('instagram', row.source_key)}
-                              title="Click to publish this reel to Instagram"
-                              className="inline-block rounded-full border border-fuchsia-500/40 bg-fuchsia-500/10 px-2.5 py-0.5 text-[10px] font-bold uppercase text-fuchsia-300 transition hover:bg-fuchsia-500/20 disabled:opacity-60"
+                              title={row.ig?.error_message || 'Click to publish this reel to Instagram'}
+                              className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase transition disabled:opacity-60 ${
+                                row.ig?.status?.toLowerCase() === 'failed'
+                                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                                  : 'border-fuchsia-500/40 bg-fuchsia-500/10 text-fuchsia-300 hover:bg-fuchsia-500/20'
+                              }`}
                             >
-                              {manualTrigger === 'instagram' && manualSourceKey === row.source_key
+                              {(postingTarget === 'instagram' && postingSourceKey === row.source_key) ||
+                              (manualTrigger === 'instagram' && manualSourceKey === row.source_key)
                                 ? 'POSTING IG...'
+                                : row.ig?.status?.toLowerCase() === 'failed'
+                                ? 'FAILED (Retry IG)'
                                 : 'NOT POSTED'}
                             </button>
                           ) : (
