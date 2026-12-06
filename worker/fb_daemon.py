@@ -1,8 +1,10 @@
 """
-Silent Background Listener for 1-Click Dashboard Photo Collection
-Polls AutoMode Supabase `automation_settings.fb_photo_scrape_url` every 5 seconds.
-Sets working directory explicitly, loads .env via absolute path, redirects None stdout/stderr
-for pythonw.exe safety, logs to worker/fb_daemon.log, and never silently exits.
+Silent Background Listener for Dashboard Triggers:
+  - fb_photo_scrape_url (Collect & Send)
+  - manual_reel_trigger (Post Now: facebook | instagram | both)
+  - ig_profile_sync_requested (Sync IG Name, Username & DP from Facebook)
+  - reel_delete_queue (Live deletion of FB & IG Reels + Supabase cleanup)
+  - worker_heartbeat_at (Online/Offline indicator in dashboard)
 """
 import asyncio
 import logging
@@ -10,6 +12,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -21,7 +24,6 @@ os.chdir(BASE_DIR)
 if str(WORKER_DIR) not in sys.path:
     sys.path.insert(0, str(WORKER_DIR))
 
-# pythonw.exe sets sys.stdout and sys.stderr to None; redirect them so print() never crashes
 if sys.stdout is None:
     sys.stdout = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
 if sys.stderr is None:
@@ -45,6 +47,7 @@ if ENV_FILE.exists():
 from fb_page_photo_scraper import add_log, collect_and_upload_fb_photos, sb_fetch
 
 POLL_INTERVAL_SECONDS = 5
+HEARTBEAT_INTERVAL_SECONDS = 25
 
 
 async def _run_worker_script(script_name: str, *args: str) -> None:
@@ -60,18 +63,30 @@ async def _run_worker_script(script_name: str, *args: str) -> None:
     out, _ = await proc.communicate()
     decoded = (out or b"").decode("utf-8", errors="replace").strip()
     if decoded:
-        log.info("[%s] %s", script_name, decoded[-1200:])
+        log.info("[%s] %s", script_name, decoded[-1500:])
     if proc.returncode != 0:
-        raise RuntimeError(f"{script_name} exited with code {proc.returncode}")
+        raise RuntimeError(f"{script_name} exited with code {proc.returncode}: {decoded[-400:]}")
 
 
 async def daemon_loop():
     log.info("AutoMode FB/IG Daemon started (pid=%s, cwd=%s)", os.getpid(), os.getcwd())
+    last_heartbeat = 0.0
+
     while True:
         try:
-            rows = sb_fetch(
-                "automation_settings?id=eq.1&select=fb_photo_scrape_url,manual_reel_trigger,ig_profile_sync_requested&limit=1"
-            ) or []
+            now = time.monotonic()
+            if now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+                last_heartbeat = now
+                try:
+                    sb_fetch(
+                        "automation_settings?id=eq.1",
+                        "PATCH",
+                        {"worker_heartbeat_at": datetime.now(timezone.utc).isoformat()},
+                    )
+                except Exception:
+                    pass
+
+            rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
             row = rows[0] if rows else {}
             target_url = (row.get("fb_photo_scrape_url") or "").strip()
             manual_trigger = (row.get("manual_reel_trigger") or "").strip().lower()
@@ -90,7 +105,6 @@ async def daemon_loop():
                 finally:
                     try:
                         sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
-                        log.info("Cleared fb_photo_scrape_url queue.")
                     except Exception:
                         log.exception("Failed to clear fb_photo_scrape_url")
 
@@ -103,12 +117,7 @@ async def daemon_loop():
                     add_log("error", f"Instagram profile sync failed: {sync_exc}")
                 finally:
                     try:
-                        sb_fetch(
-                            "automation_settings?id=eq.1",
-                            "PATCH",
-                            {"ig_profile_sync_requested": False},
-                        )
-                        log.info("Cleared ig_profile_sync_requested.")
+                        sb_fetch("automation_settings?id=eq.1", "PATCH", {"ig_profile_sync_requested": False})
                     except Exception:
                         log.exception("Failed to clear ig_profile_sync_requested")
 
@@ -128,6 +137,15 @@ async def daemon_loop():
                         log.info("Cleared manual_reel_trigger.")
                     except Exception:
                         log.exception("Failed to clear manual_reel_trigger")
+
+            try:
+                del_jobs = sb_fetch("reel_delete_queue?status=eq.pending&order=created_at.asc&limit=3") or []
+                if del_jobs:
+                    log.info("Picked up %d pending reel deletion job(s).", len(del_jobs))
+                    await _run_worker_script("delete_reel_remote.py")
+            except Exception as del_exc:
+                log.warning("Delete queue check/run warning: %s", del_exc)
+
         except Exception as poll_exc:
             log.warning("Poll error: %s", poll_exc)
 

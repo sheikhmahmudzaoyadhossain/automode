@@ -1,5 +1,6 @@
 import {
   addLog,
+  getSettings,
   jsonResponse,
   requireAuth,
   sbFetch,
@@ -22,6 +23,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         ? rawPlatform
         : 'facebook';
 
+    const settings = (await getSettings(context.env)) as unknown as {
+      worker_heartbeat_at?: string | null;
+    } | null;
+
+    const hbMs = settings?.worker_heartbeat_at
+      ? new Date(settings.worker_heartbeat_at).getTime()
+      : 0;
+    const workerOnline = Boolean(hbMs && Date.now() - hbMs < 90_000);
+
     await sbFetch(context.env, 'automation_settings?id=eq.1', {
       method: 'PATCH',
       body: JSON.stringify({ manual_reel_trigger: platform }),
@@ -37,14 +47,17 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     await addLog(
       context.env,
       'SCHEDULER',
-      'info',
-      `Manual Reel Post queued for ${label} — active worker will pick the next photo pair & publish immediately.`
+      workerOnline ? 'info' : 'warn',
+      workerOnline
+        ? `Manual Reel Post queued for ${label} — active PC worker is online and picking up the next photo pair now.`
+        : `Manual Reel Post queued for ${label}, but PC worker heartbeat is offline (start worker/fb_daemon.py on your PC).`
     );
 
     return jsonResponse({
       ok: true,
       platform,
       queuedForWorker: true,
+      workerOnline,
     });
   } catch (err) {
     return jsonResponse(

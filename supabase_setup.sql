@@ -101,6 +101,7 @@ alter table public.automation_settings add column if not exists ig_profile_sync_
 alter table public.automation_settings add column if not exists auto_hashtags_enabled boolean not null default true;
 alter table public.automation_settings add column if not exists hashtag_count integer not null default 5;
 alter table public.automation_settings add column if not exists hashtag_seed_keywords text not null default '';
+alter table public.automation_settings add column if not exists worker_heartbeat_at timestamptz;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;
@@ -199,6 +200,19 @@ create table if not exists public.ig_reels_history (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.reel_delete_queue (
+  id uuid primary key default gen_random_uuid(),
+  source_key text not null,
+  fb_history_id uuid,
+  ig_history_id uuid,
+  fb_reel_url text,
+  ig_reel_url text,
+  status text not null default 'pending' check (status in ('pending', 'processing', 'completed', 'failed')),
+  error_message text,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
 -- 7. short_links (Smart Safe-Bridge URL shortener)
 create table if not exists public.short_links (
   code text primary key,
@@ -243,6 +257,7 @@ alter table public.automation_logs enable row level security;
 alter table public.scraped_history enable row level security;
 alter table public.fb_reels_history enable row level security;
 alter table public.ig_reels_history enable row level security;
+alter table public.reel_delete_queue enable row level security;
 alter table public.short_links enable row level security;
 alter table public.fb_collected_photos enable row level security;
 alter table public.safe_photos_sync enable row level security;
@@ -274,6 +289,10 @@ create policy "Authenticated full access fb_reels"
 drop policy if exists "Authenticated full access ig_reels" on public.ig_reels_history;
 create policy "Authenticated full access ig_reels"
   on public.ig_reels_history for all to authenticated using (true) with check (true);
+
+drop policy if exists "Authenticated full access reel_delete_queue" on public.reel_delete_queue;
+create policy "Authenticated full access reel_delete_queue"
+  on public.reel_delete_queue for all to authenticated using (true) with check (true);
 
 drop policy if exists "Authenticated full access short_links" on public.short_links;
 create policy "Authenticated full access short_links"

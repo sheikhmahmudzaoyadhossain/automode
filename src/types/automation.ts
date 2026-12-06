@@ -4,7 +4,6 @@ export type NavTab =
   | 'links'
   | 'telegram'
   | 'facebook'
-  | 'instagram'
   | 'history'
   | 'r2'
   | 'settings';
@@ -89,6 +88,7 @@ export interface AutomationSettings {
   hashtag_count?: number;
   hashtag_seed_keywords?: string;
   manual_reel_trigger?: string;
+  worker_heartbeat_at?: string | null;
   updated_at: string;
 }
 
@@ -134,6 +134,18 @@ export interface IgReelHistoryItem {
   ig_reel_url: string | null;
   comment_posted?: boolean;
   status: 'queued' | 'published' | 'failed';
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface ReelDeleteQueueItem {
+  id: string;
+  source_key: string;
+  fb_history_id: string | null;
+  ig_history_id: string | null;
+  fb_reel_url: string | null;
+  ig_reel_url: string | null;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
   error_message: string | null;
   created_at: string;
 }

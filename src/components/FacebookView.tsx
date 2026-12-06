@@ -1,57 +1,160 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { Clock, ExternalLink, Film, FolderSync, ImagePlus, Plus, RefreshCw, Save, Share2, Trash2, UploadCloud } from 'lucide-react';
-import type { AutomationSettings, FbReelHistoryItem, SafePhotoSyncItem } from '../types/automation';
+import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  Activity,
+  Camera,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Film,
+  FolderSync,
+  ImagePlus,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Save,
+  Send,
+  Share2,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react';
+import type {
+  AutomationSettings,
+  FbReelHistoryItem,
+  IgReelHistoryItem,
+  ReelDeleteQueueItem,
+  SafePhotoSyncItem,
+} from '../types/automation';
+
+interface DeleteUnifiedPayload {
+  source_key: string;
+  fb_history_id: string | null;
+  ig_history_id: string | null;
+  fb_reel_url: string | null;
+  ig_reel_url: string | null;
+}
 
 interface FacebookViewProps {
   settings: AutomationSettings | null;
   history: FbReelHistoryItem[];
+  igHistory: IgReelHistoryItem[];
+  deleteQueue: ReelDeleteQueueItem[];
   safePhotos: SafePhotoSyncItem[];
   onSaveFbSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
+  onSyncFromFacebook: (overrides: {
+    ig_sync_name: string;
+    ig_sync_username: string;
+    ig_sync_dp_url: string;
+  }) => Promise<void>;
   onUploadSafePhotos: (files: File[]) => Promise<void>;
   onDeleteSafePhoto: (id: string) => Promise<void>;
   onSyncSafePhotos: () => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
-  onManualPostReel: () => Promise<void>;
-  onDeleteReelHistory: (id: string) => Promise<void>;
+  onManualPostReel: (platform: 'facebook' | 'instagram' | 'both') => Promise<void>;
+  onDeleteUnifiedReel: (payload: DeleteUnifiedPayload) => Promise<void>;
+}
+
+interface UnifiedReelRow {
+  source_key: string;
+  image_url: string;
+  hook_text: string;
+  first_comment_url: string;
+  created_at: string;
+  fb: FbReelHistoryItem | null;
+  ig: IgReelHistoryItem | null;
 }
 
 function resolveHistoryThumbnail(
-  imageUrl: string | undefined,
-  sourceKey: string | undefined,
+  imageUrl: string | null | undefined,
+  sourceKey: string | null | undefined,
   safePhotos: SafePhotoSyncItem[]
 ): string | null {
   const raw = (imageUrl || '').trim();
   if (/^https?:\/\//i.test(raw)) return raw;
 
-  const byName = new Map(safePhotos.map((p) => [p.filename, p.r2_url]));
   if (raw) {
-    const parts = raw.split(/\s+\+\s+/).map((s) => s.trim()).filter(Boolean);
-    for (const part of parts) {
-      const hit = byName.get(part);
-      if (hit) return hit;
+    const firstPart = raw.split('+')[0]?.trim();
+    if (firstPart) {
+      const exact = safePhotos.find((p) => p.filename === firstPart);
+      if (exact?.r2_url) return exact.r2_url;
     }
   }
 
-  if (sourceKey?.startsWith('safe_pair:')) {
-    const base = sourceKey.slice('safe_pair:'.length).trim().toLowerCase();
-    const matched = safePhotos.find((p) => p.filename.toLowerCase().startsWith(base));
-    if (matched) return matched.r2_url;
+  const key = (sourceKey || '').trim();
+  if (key.startsWith('safe_pair:')) {
+    const base = key.slice('safe_pair:'.length).trim().toLowerCase();
+    const match = safePhotos.find((p) => p.filename.toLowerCase().startsWith(base));
+    if (match?.r2_url) return match.r2_url;
+  } else if (key.startsWith('safe_photo:')) {
+    const fname = key.slice('safe_photo:'.length).trim();
+    const match = safePhotos.find((p) => p.filename === fname);
+    if (match?.r2_url) return match.r2_url;
   }
+
   return null;
+}
+
+function renderStatusBadge(status: 'queued' | 'published' | 'failed' | null | undefined) {
+  const s = (status || '').toLowerCase();
+  if (s === 'published') {
+    return {
+      label: 'PUBLISHED',
+      classes: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  if (s === 'failed') {
+    return {
+      label: 'FAILED',
+      classes: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
+    };
+  }
+  if (s === 'queued') {
+    return {
+      label: 'QUEUED',
+      classes: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+    };
+  }
+  return {
+    label: 'NOT POSTED',
+    classes: 'border-slate-700 bg-slate-800/70 text-slate-400',
+  };
 }
 
 export function FacebookView({
   settings,
   history,
+  igHistory,
+  deleteQueue,
   safePhotos,
   onSaveFbSettings,
+  onSyncFromFacebook,
   onUploadSafePhotos,
   onDeleteSafePhoto,
   onSyncSafePhotos,
   onTriggerPhotoScrape,
   onManualPostReel,
-  onDeleteReelHistory,
+  onDeleteUnifiedReel,
 }: FacebookViewProps) {
+  // Instagram settings state
+  const [igEnabled, setIgEnabled] = useState(settings?.ig_reels_enabled ?? false);
+  const [igTimes, setIgTimes] = useState(
+    settings?.ig_reels_times || '11:30,16:30,21:00,23:45'
+  );
+  const [igSource, setIgSource] = useState<'safe_photos' | 'website_thumbs'>(
+    settings?.ig_reels_source === 'website_thumbs' ? 'website_thumbs' : 'safe_photos'
+  );
+  const [igProfileUrl, setIgProfileUrl] = useState(
+    settings?.ig_profile_url || 'https://www.instagram.com/'
+  );
+  const [igSessionVerified, setIgSessionVerified] = useState(
+    settings?.ig_session_verified ?? false
+  );
+  const [syncName, setSyncName] = useState(settings?.ig_sync_name || '');
+  const [syncUsername, setSyncUsername] = useState(settings?.ig_sync_username || '');
+  const [syncDpUrl, setSyncDpUrl] = useState(settings?.ig_sync_dp_url || '');
+  const [syncingProfile, setSyncingProfile] = useState(false);
+  const [savingIg, setSavingIg] = useState(false);
+
+  // Facebook settings state
   const [enabled, setEnabled] = useState(settings?.fb_reels_enabled ?? false);
   const [times, setTimes] = useState(
     settings?.fb_reels_times || '11:00,16:00,20:30,23:30'
@@ -62,31 +165,155 @@ export function FacebookView({
   const [pageUrl, setPageUrl] = useState(
     settings?.fb_page_url || 'https://www.facebook.com/dekhbinaki'
   );
+  const [saving, setSaving] = useState(false);
+
+  // Safe photos & photo collector state
+  const [uploadingSafe, setUploadingSafe] = useState(false);
+  const [syncingSafe, setSyncingSafe] = useState(false);
+  const [deletingSafeId, setDeletingSafeId] = useState<string | null>(null);
+  const [dragOverSafe, setDragOverSafe] = useState(false);
+  const safeFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [newSourceUrl, setNewSourceUrl] = useState('');
-  const [savedSources, setSavedSources] = useState<string[]>(
-    Array.isArray(settings?.fb_photo_sources) ? settings.fb_photo_sources : []
-  );
+  const [scraping, setScraping] = useState(false);
   const [autoCollectEnabled, setAutoCollectEnabled] = useState(
     settings?.fb_photo_auto_enabled ?? false
   );
   const [intervalHours, setIntervalHours] = useState(
     String(settings?.fb_photo_interval_hours ?? 6)
   );
-  const [saving, setSaving] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
-  const [postingNow, setPostingNow] = useState(false);
-  const [scraping, setScraping] = useState(false);
-  const [uploadingSafe, setUploadingSafe] = useState(false);
-  const [syncingSafe, setSyncingSafe] = useState(false);
-  const [deletingSafeId, setDeletingSafeId] = useState<string | null>(null);
-  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
+
+  // Manual post & unified delete state
+  const [postingTarget, setPostingTarget] = useState<'facebook' | 'instagram' | 'both' | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
-  const [dragOverSafe, setDragOverSafe] = useState(false);
-  const safeFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const savedSources = Array.isArray(settings?.fb_photo_sources)
+    ? settings.fb_photo_sources
+    : [];
+
+  const workerOnline = useMemo(() => {
+    if (!settings?.worker_heartbeat_at) return false;
+    const ms = new Date(settings.worker_heartbeat_at).getTime();
+    return !Number.isNaN(ms) && Date.now() - ms < 90_000;
+  }, [settings?.worker_heartbeat_at]);
+
+  const deletingSourceKeys = useMemo(() => {
+    return new Set(
+      deleteQueue
+        .filter((d) => d.status === 'pending' || d.status === 'processing')
+        .map((d) => d.source_key)
+    );
+  }, [deleteQueue]);
+
+  const unifiedHistory = useMemo<UnifiedReelRow[]>(() => {
+    const map = new Map<string, UnifiedReelRow>();
+
+    for (const fb of history) {
+      map.set(fb.source_key, {
+        source_key: fb.source_key,
+        image_url: fb.image_url,
+        hook_text: fb.hook_text,
+        first_comment_url: fb.first_comment_url,
+        created_at: fb.created_at,
+        fb,
+        ig: null,
+      });
+    }
+
+    for (const ig of igHistory) {
+      const existing = map.get(ig.source_key);
+      if (existing) {
+        existing.ig = ig;
+        if (!existing.image_url && ig.image_url) existing.image_url = ig.image_url;
+        if ((!existing.hook_text || existing.hook_text.includes('failed')) && ig.hook_text) {
+          existing.hook_text = ig.hook_text;
+        }
+        if (new Date(ig.created_at).getTime() > new Date(existing.created_at).getTime()) {
+          existing.created_at = ig.created_at;
+        }
+      } else {
+        map.set(ig.source_key, {
+          source_key: ig.source_key,
+          image_url: ig.image_url,
+          hook_text: ig.hook_text,
+          first_comment_url: ig.first_comment_url,
+          created_at: ig.created_at,
+          fb: null,
+          ig,
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  }, [history, igHistory]);
+
+  const manualTrigger = (settings?.manual_reel_trigger || '').trim().toLowerCase();
+  const isIgPending = manualTrigger === 'instagram' || manualTrigger === 'both';
+  const isFbPending = manualTrigger === 'facebook' || manualTrigger === 'both';
+
+  const handleSaveIg = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingIg(true);
+    try {
+      await onSaveFbSettings({
+        ig_reels_enabled: igEnabled,
+        ig_reels_times: igTimes.trim() || '11:30,16:30,21:00,23:45',
+        ig_reels_source: igSource,
+        ig_profile_url: igProfileUrl.trim() || 'https://www.instagram.com/',
+        ig_session_verified: igSessionVerified,
+      });
+    } finally {
+      setSavingIg(false);
+    }
+  };
+
+  const handleSyncProfile = async () => {
+    setSyncingProfile(true);
+    try {
+      await onSyncFromFacebook({
+        ig_sync_name: syncName,
+        ig_sync_username: syncUsername,
+        ig_sync_dp_url: syncDpUrl,
+      });
+    } finally {
+      setSyncingProfile(false);
+    }
+  };
+
+  const handleSave = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSaveFbSettings({
+        fb_reels_enabled: enabled,
+        fb_reels_times: times.trim() || '11:00,16:00,20:30,23:30',
+        fb_reels_source: source,
+        fb_page_url: pageUrl.trim() || 'https://www.facebook.com/dekhbinaki',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleManualPost = async (platform: 'facebook' | 'instagram' | 'both') => {
+    setPostingTarget(platform);
+    try {
+      await onManualPostReel(platform);
+    } finally {
+      setPostingTarget(null);
+    }
+  };
 
   const handleSafeFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const valid = Array.from(fileList).filter((f) => /\.(jpg|jpeg|png|webp)$/i.test(f.name));
+    const valid = Array.from(fileList).filter((f) =>
+      /\.(jpe?g|png|webp)$/i.test(f.name)
+    );
     if (valid.length === 0) return;
     setUploadingSafe(true);
     try {
@@ -121,37 +348,6 @@ export function FacebookView({
     }
   };
 
-  const handleDeleteHistory = async (id: string) => {
-    setDeletingHistoryId(id);
-    try {
-      await onDeleteReelHistory(id);
-    } finally {
-      setDeletingHistoryId(null);
-    }
-  };
-
-  useEffect(() => {
-    if (!settings) return;
-    setSavedSources(Array.isArray(settings.fb_photo_sources) ? settings.fb_photo_sources : []);
-    setAutoCollectEnabled(settings.fb_photo_auto_enabled ?? false);
-    setIntervalHours(String(settings.fb_photo_interval_hours ?? 6));
-  }, [settings]);
-
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      await onSaveFbSettings({
-        fb_reels_enabled: enabled,
-        fb_reels_times: times.trim() || '11:00,16:00,20:30,23:30',
-        fb_reels_source: source,
-        fb_page_url: pageUrl.trim() || 'https://www.facebook.com/dekhbinaki',
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleAddSourceUrl = async (e: FormEvent) => {
     e.preventDefault();
     const cleaned = newSourceUrl.trim();
@@ -160,22 +356,22 @@ export function FacebookView({
       setNewSourceUrl('');
       return;
     }
-    const next = [...savedSources, cleaned];
-    setSavedSources(next);
+    await onSaveFbSettings({
+      fb_photo_sources: [...savedSources, cleaned],
+    });
     setNewSourceUrl('');
-    await onSaveFbSettings({ fb_photo_sources: next });
   };
 
   const handleRemoveSourceUrl = async (urlToRemove: string) => {
-    const next = savedSources.filter((u) => u !== urlToRemove);
-    setSavedSources(next);
-    await onSaveFbSettings({ fb_photo_sources: next });
+    await onSaveFbSettings({
+      fb_photo_sources: savedSources.filter((u) => u !== urlToRemove),
+    });
   };
 
-  const handleToggleAutoCollect = async (nextVal: boolean) => {
-    setAutoCollectEnabled(nextVal);
+  const handleToggleAutoCollect = async (next: boolean) => {
+    setAutoCollectEnabled(next);
     await onSaveFbSettings({
-      fb_photo_auto_enabled: nextVal,
+      fb_photo_auto_enabled: next,
       fb_photo_interval_hours: Math.max(1, Number(intervalHours) || 6),
     });
   };
@@ -202,21 +398,298 @@ export function FacebookView({
     }
   };
 
-  const isManualPending =
-    settings?.manual_reel_trigger === 'facebook' ||
-    settings?.manual_reel_trigger === 'both';
-
-  const handleManualPost = async () => {
-    setPostingNow(true);
+  const handleConfirmDeleteRow = async (row: UnifiedReelRow) => {
+    setDeletingKey(row.source_key);
+    setConfirmDeleteKey(null);
     try {
-      await onManualPostReel();
+      await onDeleteUnifiedReel({
+        source_key: row.source_key,
+        fb_history_id: row.fb?.id ?? null,
+        ig_history_id: row.ig?.id ?? null,
+        fb_reel_url: row.fb?.fb_reel_url ?? null,
+        ig_reel_url: row.ig?.ig_reel_url ?? null,
+      });
     } finally {
-      setPostingNow(false);
+      setDeletingKey(null);
     }
   };
 
   return (
     <div className="space-y-6">
+      {/* Worker Status + Quick Post Both Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="flex items-center gap-2.5">
+          <Activity
+            className={`h-4 w-4 shrink-0 ${
+              workerOnline ? 'text-emerald-400' : 'text-amber-400'
+            }`}
+          />
+          <div className="text-xs">
+            <span className="font-bold text-white">PC Reels Daemon: </span>
+            <span className={workerOnline ? 'font-semibold text-emerald-300' : 'font-semibold text-amber-300'}>
+              {workerOnline ? 'Online (Ready for Instant Post & Delete)' : 'Offline (Start worker/fb_daemon.py)'}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={postingTarget !== null || manualTrigger !== ''}
+          onClick={() => void handleManualPost('both')}
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-fuchsia-500 to-blue-500 px-4 py-2 text-xs font-bold text-white shadow transition hover:opacity-90 disabled:opacity-60 sm:w-auto"
+        >
+          {postingTarget === 'both' || manualTrigger === 'both' ? (
+            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Send className="h-3.5 w-3.5" />
+          )}
+          {postingTarget === 'both' || manualTrigger === 'both'
+            ? 'Posting to IG + FB...'
+            : 'Post Now to Both (IG + FB)'}
+        </button>
+      </div>
+
+      {/* 1. Instagram Browser Login Session (ABOVE Facebook) */}
+      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-fuchsia-500/15 text-fuchsia-400 ring-1 ring-fuchsia-500/30">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white">
+                Instagram Browser Login Session
+              </h2>
+              <p className="text-xs text-slate-400">
+                Persistent Chrome profile at{' '}
+                <code className="text-slate-300">worker/.ig_profile/</code> — log in once
+                before enabling Auto-Reels.
+              </p>
+            </div>
+          </div>
+
+          <span
+            className={`inline-flex self-start items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold sm:self-auto ${
+              igSessionVerified
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+            }`}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {igSessionVerified ? 'Session Ready' : 'Login Setup Needed'}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#090d16] p-3 text-xs text-slate-300">
+          <div className="font-semibold text-slate-200">
+            Step 1 — Initialize Instagram Session on PC:
+          </div>
+          <code className="mt-1.5 block overflow-x-auto rounded-lg bg-slate-950 px-3 py-2 font-mono text-[11px] text-fuchsia-300">
+            python worker/ig_session_init.py --login
+          </code>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>
+              Verify anytime with{' '}
+              <code className="text-slate-300">python worker/ig_session_init.py --check</code>
+            </span>
+            <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-slate-200">
+              <input
+                type="checkbox"
+                checked={igSessionVerified}
+                onChange={(e) => setIgSessionVerified(e.target.checked)}
+                className="h-3.5 w-3.5 accent-fuchsia-500"
+              />
+              Mark Session Verified
+            </label>
+          </div>
+        </div>
+
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-[#090d16] p-3.5">
+          <div>
+            <div className="text-xs font-bold text-white">
+              Sync Profile From Facebook Page (Name, Username &amp; DP)
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Leave fields blank to auto-detect from{' '}
+              <code className="text-slate-300">{pageUrl}</code>, or enter overrides below.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <input
+              type="text"
+              value={syncName}
+              onChange={(e) => setSyncName(e.target.value)}
+              placeholder="Override Name (optional)"
+              className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+            />
+            <input
+              type="text"
+              value={syncUsername}
+              onChange={(e) => setSyncUsername(e.target.value)}
+              placeholder="Override Username (optional)"
+              className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+            />
+            <input
+              type="url"
+              value={syncDpUrl}
+              onChange={(e) => setSyncDpUrl(e.target.value)}
+              placeholder="Override DP Image URL (optional)"
+              className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+            />
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <button
+              type="button"
+              disabled={syncingProfile || Boolean(settings?.ig_profile_sync_requested)}
+              onClick={() => void handleSyncProfile()}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 px-4 py-2 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-500/25 disabled:opacity-60 sm:w-auto"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  syncingProfile || settings?.ig_profile_sync_requested ? 'animate-spin' : ''
+                }`}
+              />
+              {syncingProfile || settings?.ig_profile_sync_requested
+                ? 'Syncing IG Profile...'
+                : 'Sync From Facebook (Name, Username & DP)'}
+            </button>
+            <code className="text-[10px] text-slate-500">
+              CLI: python worker/ig_session_init.py --sync-from-facebook
+            </code>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Instagram Auto-Reels (ABOVE Facebook Page Auto-Reels) */}
+      <form
+        onSubmit={handleSaveIg}
+        className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-500/15 text-pink-400 ring-1 ring-pink-500/30">
+              <Camera className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white">Instagram Auto-Reels</h2>
+              <p className="text-xs text-slate-400">
+                Dedicated 9:16 Image-to-Reels publisher using your{' '}
+                <code className="text-slate-300">safe_photos/</code> pipeline.
+              </p>
+            </div>
+          </div>
+
+          <label
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+              igEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-slate-700 bg-[#090d16] text-slate-400'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={igEnabled}
+              onChange={(e) => setIgEnabled(e.target.checked)}
+              className="h-4 w-4 accent-emerald-500"
+            />
+            {igEnabled ? 'IG Auto-Reels ON' : 'IG Auto-Reels OFF'}
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Instagram Profile URL
+            </label>
+            <input
+              type="url"
+              required
+              value={igProfileUrl}
+              onChange={(e) => setIgProfileUrl(e.target.value)}
+              placeholder="https://www.instagram.com/dekhbi.naki/"
+              className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-fuchsia-500"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Image Source (SFW Guard Active)
+            </label>
+            <select
+              value={igSource}
+              onChange={(e) =>
+                setIgSource(e.target.value as 'safe_photos' | 'website_thumbs')
+              }
+              className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-fuchsia-500"
+            >
+              <option value="safe_photos">Safe Photos Folder (safe_photos/)</option>
+              <option value="website_thumbs">Website Safe Thumbnails (SFW Filtered)</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+            <Clock className="h-3.5 w-3.5 text-fuchsia-400" />
+            Daily Posting Schedule (BST, comma-separated)
+          </label>
+          <input
+            type="text"
+            required
+            value={igTimes}
+            onChange={(e) => setIgTimes(e.target.value)}
+            placeholder="11:30,16:30,21:00,23:45"
+            className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 font-mono text-sm text-white outline-none focus:border-fuchsia-500"
+          />
+        </div>
+
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+          <button
+            type="submit"
+            disabled={savingIg}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto sm:py-2"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {savingIg ? 'Saving...' : 'Save Instagram Settings'}
+          </button>
+
+          <button
+            type="button"
+            disabled={postingTarget !== null || isIgPending}
+            onClick={() => void handleManualPost('instagram')}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 px-4 py-2.5 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-500/25 disabled:opacity-60 sm:w-auto sm:py-2"
+          >
+            {postingTarget === 'instagram' || isIgPending ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+            {postingTarget === 'instagram' || isIgPending
+              ? 'Posting Next IG Reel...'
+              : 'Post Now (Next Photo)'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void onSaveFbSettings({
+                auto_hashtags_enabled: !(settings?.auto_hashtags_enabled ?? true),
+              })
+            }
+            className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition sm:w-auto ${
+              settings?.auto_hashtags_enabled ?? true
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-slate-700 bg-[#090d16] text-slate-400'
+            }`}
+          >
+            # Auto-Hashtags {settings?.auto_hashtags_enabled ?? true ? 'ON' : 'OFF'} (
+            {settings?.hashtag_count ?? 5})
+          </button>
+        </div>
+      </form>
+
+      {/* 3. Facebook Page Auto-Reels */}
       <form
         onSubmit={handleSave}
         className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
@@ -313,36 +786,23 @@ export function FacebookView({
 
           <button
             type="button"
-            disabled={postingNow || isManualPending}
-            onClick={() => void handleManualPost()}
+            disabled={postingTarget !== null || isFbPending}
+            onClick={() => void handleManualPost('facebook')}
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-500/15 px-4 py-2.5 text-xs font-bold text-blue-300 hover:bg-blue-500/25 disabled:opacity-60 sm:w-auto sm:py-2"
           >
-            {postingNow || isManualPending ? (
+            {postingTarget === 'facebook' || isFbPending ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Share2 className="h-3.5 w-3.5" />
             )}
-            {postingNow || isManualPending ? 'Posting Next Reel...' : 'Post Now (Next Photo)'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              void onSaveFbSettings({
-                auto_hashtags_enabled: !(settings?.auto_hashtags_enabled ?? true),
-              })
-            }
-            className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition sm:w-auto ${
-              settings?.auto_hashtags_enabled ?? true
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-slate-700 bg-[#090d16] text-slate-400'
-            }`}
-          >
-            # Auto-Hashtags {settings?.auto_hashtags_enabled ?? true ? 'ON' : 'OFF'} ({settings?.hashtag_count ?? 5})
+            {postingTarget === 'facebook' || isFbPending
+              ? 'Posting Next FB Reel...'
+              : 'Post Now (Next Photo)'}
           </button>
         </div>
       </form>
 
+      {/* 4. Safe Photos Folder */}
       <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -455,6 +915,7 @@ export function FacebookView({
         )}
       </div>
 
+      {/* 5. Collect Photos from Facebook Page */}
       <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -585,38 +1046,44 @@ export function FacebookView({
         </div>
       </div>
 
+      {/* 6. Unified Reels Queue & Published History (Facebook + Instagram) */}
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
         <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
             <Film className="h-4 w-4 text-blue-400" />
             <h3 className="text-sm font-bold text-white">
-              Reels Queue &amp; Published History ({history.length})
+              Reels Queue &amp; Published History ({unifiedHistory.length})
             </h3>
           </div>
         </div>
 
         {/* Mobile Stacked Cards */}
         <div className="divide-y divide-slate-800/60 md:hidden">
-          {history.length === 0 ? (
+          {unifiedHistory.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500">
-              No Reels published yet. Drop SFW images into <code className="text-slate-300">safe_photos/</code> and run <code className="text-slate-300">worker/fb_reels_worker.py</code>.
+              No Reels published yet. Click <strong>Post Now (Next Photo)</strong> above to create &amp; publish your first Reel.
             </div>
           ) : (
-            history.map((item) => {
-              const thumbUrl = !brokenThumbs[item.id]
-                ? resolveHistoryThumbnail(item.image_url, item.source_key, safePhotos)
+            unifiedHistory.map((row) => {
+              const thumbUrl = !brokenThumbs[row.source_key]
+                ? resolveHistoryThumbnail(row.image_url, row.source_key, safePhotos)
                 : null;
-              const isFailed = item.status?.toLowerCase() === 'failed';
+              const fbBadge = renderStatusBadge(row.fb?.status);
+              const igBadge = renderStatusBadge(row.ig?.status);
+              const isDeleting =
+                deletingKey === row.source_key || deletingSourceKeys.has(row.source_key);
+              const isConfirming = confirmDeleteKey === row.source_key;
+
               return (
-                <div key={item.id} className="flex items-start gap-3 p-4">
+                <div key={row.source_key} className="flex items-start gap-3 p-4">
                   <div className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-[#090d16]">
                     {thumbUrl ? (
                       <img
                         src={thumbUrl}
-                        alt={item.hook_text || 'Reel source'}
+                        alt={row.hook_text || 'Reel source'}
                         loading="lazy"
                         onError={() =>
-                          setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
+                          setBrokenThumbs((prev) => ({ ...prev, [row.source_key]: true }))
                         }
                         className="h-full w-full object-cover"
                       />
@@ -624,56 +1091,90 @@ export function FacebookView({
                       <Film className="h-4 w-4 text-slate-500" />
                     )}
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="line-clamp-2 text-xs font-medium text-slate-100">
-                        {item.hook_text || 'Untitled Reel'}
-                      </p>
-                      <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                          item.status?.toLowerCase() === 'published'
-                            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                            : isFailed
-                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
-                            : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </div>
-                    {item.first_comment_url && (
+
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <p className="line-clamp-2 text-xs font-medium text-slate-100">
+                      {row.hook_text || 'Untitled Reel'}
+                    </p>
+
+                    {row.first_comment_url && (
                       <div className="truncate font-mono text-[11px] text-emerald-400">
-                        {item.first_comment_url}
+                        {row.first_comment_url}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {new Date(item.created_at).toLocaleString()}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {item.fb_reel_url && (
+
+                    <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                      <div className="inline-flex items-center gap-1">
+                        <span className="font-semibold text-blue-300">FB:</span>
+                        <span className={`rounded-full border px-2 py-0.5 font-bold ${fbBadge.classes}`}>
+                          {fbBadge.label}
+                        </span>
+                        {row.fb?.fb_reel_url && (
                           <a
-                            href={item.fb_reel_url}
+                            href={row.fb.fb_reel_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:underline"
+                            className="inline-flex items-center gap-0.5 text-blue-400 hover:underline"
                           >
-                            View <ExternalLink className="h-3 w-3" />
+                            View <ExternalLink className="h-2.5 w-2.5" />
                           </a>
                         )}
-                        {isFailed && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteHistory(item.id)}
-                            disabled={deletingHistoryId === item.id}
-                            title="Delete failed Reel record"
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      </div>
+
+                      <div className="inline-flex items-center gap-1">
+                        <span className="font-semibold text-fuchsia-300">IG:</span>
+                        <span className={`rounded-full border px-2 py-0.5 font-bold ${igBadge.classes}`}>
+                          {igBadge.label}
+                        </span>
+                        {row.ig?.ig_reel_url && (
+                          <a
+                            href={row.ig.ig_reel_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 text-fuchsia-400 hover:underline"
                           >
-                            <Trash2 className="h-3 w-3" />
-                            {deletingHistoryId === item.id ? '...' : 'Delete'}
-                          </button>
+                            View <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
                         )}
                       </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <span className="font-mono text-[10px] text-slate-500">
+                        {new Date(row.created_at).toLocaleString()}
+                      </span>
+                      {isDeleting ? (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300">
+                          <RefreshCw className="h-3 w-3 animate-spin" />
+                          DELETING...
+                        </span>
+                      ) : isConfirming ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmDeleteRow(row)}
+                            className="rounded-lg border border-rose-500/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/30"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-300"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(row.source_key)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -682,6 +1183,7 @@ export function FacebookView({
           )}
         </div>
 
+        {/* Desktop Table */}
         <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800/80 bg-[#0b1120] text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
@@ -689,35 +1191,41 @@ export function FacebookView({
                 <th className="px-4 py-3">Photo</th>
                 <th className="px-4 py-3">Hook Text</th>
                 <th className="px-4 py-3">First Comment Link</th>
-                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Facebook</th>
+                <th className="px-4 py-3">Instagram</th>
                 <th className="px-4 py-3">Timestamp</th>
-                <th className="px-4 py-3 text-right">Reel</th>
+                <th className="px-4 py-3 text-right">Delete</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {history.length === 0 ? (
+              {unifiedHistory.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                    No Reels published yet. Drop SFW images into <code className="text-slate-300">safe_photos/</code> and run <code className="text-slate-300">worker/fb_reels_worker.py</code>.
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                    No Reels published yet. Click <strong>Post Now (Next Photo)</strong> above to create &amp; publish your first Reel.
                   </td>
                 </tr>
               ) : (
-                history.map((item) => {
-                  const thumbUrl = !brokenThumbs[item.id]
-                    ? resolveHistoryThumbnail(item.image_url, item.source_key, safePhotos)
+                unifiedHistory.map((row) => {
+                  const thumbUrl = !brokenThumbs[row.source_key]
+                    ? resolveHistoryThumbnail(row.image_url, row.source_key, safePhotos)
                     : null;
-                  const isFailed = item.status?.toLowerCase() === 'failed';
+                  const fbBadge = renderStatusBadge(row.fb?.status);
+                  const igBadge = renderStatusBadge(row.ig?.status);
+                  const isDeleting =
+                    deletingKey === row.source_key || deletingSourceKeys.has(row.source_key);
+                  const isConfirming = confirmDeleteKey === row.source_key;
+
                   return (
-                    <tr key={item.id} className="hover:bg-slate-800/25">
+                    <tr key={row.source_key} className="hover:bg-slate-800/25">
                       <td className="px-4 py-2.5">
-                        <div className="flex h-12 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-[#090d16] sm:h-14 sm:w-10">
+                        <div className="flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-[#090d16]">
                           {thumbUrl ? (
                             <img
                               src={thumbUrl}
-                              alt={item.hook_text || 'Reel source'}
+                              alt={row.hook_text || 'Reel source'}
                               loading="lazy"
                               onError={() =>
-                                setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
+                                setBrokenThumbs((prev) => ({ ...prev, [row.source_key]: true }))
                               }
                               className="h-full w-full object-cover"
                             />
@@ -726,53 +1234,85 @@ export function FacebookView({
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3 font-medium text-slate-200">{item.hook_text}</td>
-                      <td className="max-w-[200px] truncate px-4 py-3 font-mono text-[11px] text-emerald-400">
-                        {item.first_comment_url}
+                      <td className="px-4 py-3 font-medium text-slate-200">{row.hook_text}</td>
+                      <td className="max-w-[180px] truncate px-4 py-3 font-mono text-[11px] text-emerald-400">
+                        {row.first_comment_url}
                       </td>
                       <td className="px-4 py-3">
-                        <span
-                          className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                            item.status?.toLowerCase() === 'published'
-                              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                              : isFailed
-                              ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
-                              : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
-                          }`}
-                        >
-                          {item.status}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
-                        {new Date(item.created_at).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          {item.fb_reel_url ? (
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${fbBadge.classes}`}
+                          >
+                            {fbBadge.label}
+                          </span>
+                          {row.fb?.fb_reel_url && (
                             <a
-                              href={item.fb_reel_url}
+                              href={row.fb.fb_reel_url}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-blue-400 hover:underline"
+                              className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:underline"
                             >
                               View <ExternalLink className="h-3 w-3" />
                             </a>
-                          ) : (
-                            !isFailed && <span className="text-slate-600">—</span>
-                          )}
-                          {isFailed && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteHistory(item.id)}
-                              disabled={deletingHistoryId === item.id}
-                              title="Delete failed Reel record"
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              {deletingHistoryId === item.id ? '...' : 'Delete'}
-                            </button>
                           )}
                         </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${igBadge.classes}`}
+                          >
+                            {igBadge.label}
+                          </span>
+                          {row.ig?.ig_reel_url && (
+                            <a
+                              href={row.ig.ig_reel_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] text-fuchsia-400 hover:underline"
+                            >
+                              View <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
+                        {new Date(row.created_at).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {isDeleting ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300">
+                            <RefreshCw className="h-3 w-3 animate-spin" />
+                            DELETING...
+                          </span>
+                        ) : isConfirming ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmDeleteRow(row)}
+                              className="rounded-lg border border-rose-500/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/30"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(null)}
+                              className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(row.source_key)}
+                            title="Delete from dashboard and live Facebook/Instagram"
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
