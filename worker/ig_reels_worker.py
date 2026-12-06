@@ -38,6 +38,7 @@ from fb_reels_worker import (
     pick_next_image,
     sb_fetch,
 )
+from hashtag_engine import append_hashtags_to_caption
 from ig_session_init import has_ig_session, launch_ig_context, main as ig_login_main
 from reel_maker import create_reel
 
@@ -303,9 +304,27 @@ async def main():
         bridge_domain = (settings.get("bridge_base_url") or BRIDGE_BASE_URL).strip().rstrip("/")
         short_comment_url = create_safe_short_link(candidate["comment_url"], bridge_domain)
 
+        auto_hashtags = settings.get("auto_hashtags_enabled", True)
+        hashtag_count = int(settings.get("hashtag_count") or 5)
+        seed_keywords = settings.get("hashtag_seed_keywords") or ""
+        final_caption, added_tags, tag_source = append_hashtags_to_caption(
+            reel_meta["caption"],
+            reel_meta["hook_text"],
+            platform="instagram",
+            count=hashtag_count,
+            seed_keywords=seed_keywords,
+            enabled=bool(auto_hashtags),
+        )
+        if added_tags:
+            add_log(
+                "SCHEDULER",
+                "info",
+                f"IG Hashtag Engine ({tag_source}): {' '.join(added_tags)}",
+            )
+
         pub_result = await publish_ig_reel_playwright(
             tmp_mp4.name,
-            reel_meta["caption"],
+            final_caption,
             short_comment_url,
             profile_url,
         )
@@ -316,7 +335,7 @@ async def main():
                 "source_key": candidate["source_key"],
                 "image_url": candidate["image_url"],
                 "hook_text": reel_meta["hook_text"],
-                "caption": reel_meta["caption"],
+                "caption": final_caption,
                 "first_comment_url": short_comment_url,
                 "ig_reel_url": reel_url,
                 "comment_posted": pub_result["comment_posted"],

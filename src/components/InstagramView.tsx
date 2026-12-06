@@ -368,6 +368,22 @@ export function InstagramView({
             )}
             {postingNow || isManualPending ? 'Posting Next Reel...' : 'Post Now (Next Photo)'}
           </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void onSaveIgSettings({
+                auto_hashtags_enabled: !(settings?.auto_hashtags_enabled ?? true),
+              })
+            }
+            className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition sm:w-auto ${
+              settings?.auto_hashtags_enabled ?? true
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-slate-700 bg-[#090d16] text-slate-400'
+            }`}
+          >
+            # Auto-Hashtags {settings?.auto_hashtags_enabled ?? true ? 'ON' : 'OFF'} ({settings?.hashtag_count ?? 5})
+          </button>
         </div>
       </form>
 

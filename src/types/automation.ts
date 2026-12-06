@@ -85,6 +85,9 @@ export interface AutomationSettings {
   ig_sync_username?: string;
   ig_sync_dp_url?: string;
   ig_profile_sync_requested?: boolean;
+  auto_hashtags_enabled?: boolean;
+  hashtag_count?: number;
+  hashtag_seed_keywords?: string;
   manual_reel_trigger?: string;
   updated_at: string;
 }

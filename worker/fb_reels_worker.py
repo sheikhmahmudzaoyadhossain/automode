@@ -35,6 +35,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from collect_safe_photos import collect_safe_photos, load_manifest
+from hashtag_engine import append_hashtags_to_caption
 from reel_maker import BASE_DIR, SAFE_PHOTOS_DIR, create_reel, is_safe_content
 from sync_safe_photos import sync_safe_photos
 
@@ -836,9 +837,28 @@ async def main():
         bridge_domain = (settings.get("bridge_base_url") or BRIDGE_BASE_URL).strip().rstrip("/")
         short_comment_url = create_safe_short_link(candidate["comment_url"], bridge_domain)
         print(f"[FB_REELS] [4/6] First-comment Safe-Bridge URL: {short_comment_url}", flush=True)
+
+        auto_hashtags = settings.get("auto_hashtags_enabled", True)
+        hashtag_count = int(settings.get("hashtag_count") or 5)
+        seed_keywords = settings.get("hashtag_seed_keywords") or ""
+        final_caption, added_tags, tag_source = append_hashtags_to_caption(
+            reel_meta["caption"],
+            reel_meta["hook_text"],
+            platform="facebook",
+            count=hashtag_count,
+            seed_keywords=seed_keywords,
+            enabled=bool(auto_hashtags),
+        )
+        if added_tags:
+            add_log(
+                "SCHEDULER",
+                "info",
+                f"FB Hashtag Engine ({tag_source}): {' '.join(added_tags)}",
+            )
+
         pub_result = await publish_reel_playwright(
             tmp_mp4.name,
-            reel_meta["caption"],
+            final_caption,
             short_comment_url,
             page_url,
         )
@@ -848,7 +868,7 @@ async def main():
             "source_key": candidate["source_key"],
             "image_url": candidate["image_url"],
             "hook_text": reel_meta["hook_text"],
-            "caption": reel_meta["caption"],
+            "caption": final_caption,
             "first_comment_url": short_comment_url,
             "fb_reel_url": reel_url,
             "comment_posted": pub_result["comment_posted"],
