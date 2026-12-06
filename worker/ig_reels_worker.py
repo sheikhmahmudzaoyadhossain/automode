@@ -19,7 +19,7 @@ import os
 import random
 import sys
 import tempfile
-import urllib.error
+import urllib.parse
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -46,8 +46,7 @@ PROFILE_DIR = WORKER_DIR / ".ig_profile"
 
 
 def upsert_ig_reel_history(payload: dict) -> None:
-    """Upsert into ig_reels_history using exact live Supabase columns with detailed error logging."""
-    prefer = "resolution=merge-duplicates,return=representation"
+    """Insert or update ig_reels_history without relying on on_conflict=source_key."""
     clean_payload = {
         "source_key": payload["source_key"],
         "hook_text": payload.get("hook_text") or "Instagram Reel",
@@ -56,24 +55,23 @@ def upsert_ig_reel_history(payload: dict) -> None:
         "status": payload.get("status") or "published",
         "error_message": payload.get("error_message"),
     }
+    encoded_key = urllib.parse.quote(clean_payload["source_key"], safe="")
     try:
-        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", clean_payload, prefer=prefer)
+        existing = sb_fetch(f"ig_reels_history?source_key=eq.{encoded_key}&select=id&limit=1") or []
+        if existing:
+            row_id = existing[0]["id"]
+            sb_fetch(f"ig_reels_history?id=eq.{row_id}", "PATCH", clean_payload)
+        else:
+            sb_fetch("ig_reels_history", "POST", clean_payload)
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:
             err_body = exc.read().decode("utf-8", errors="replace")
         except Exception:
             pass
-        print(f"[IG_REELS] ig_reels_history upsert HTTP {exc.code}: {err_body}", flush=True)
-        # Retry with minimal required fields without error_message if needed
-        minimal = {
-            "source_key": clean_payload["source_key"],
-            "hook_text": clean_payload["hook_text"],
-            "first_comment": clean_payload["first_comment"],
-            "reel_url": clean_payload["reel_url"],
-            "status": clean_payload["status"],
-        }
-        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", minimal, prefer=prefer)
+        print(f"[IG_REELS] ig_reels_history write HTTP {exc.code}: {err_body}", flush=True)
+        add_log("SCHEDULER", "error", f"ig_reels_history write HTTP {exc.code}: {err_body[:200]}")
+        raise
 
 
 async def _human_delay(min_s: float = 0.5, max_s: float = 1.0):

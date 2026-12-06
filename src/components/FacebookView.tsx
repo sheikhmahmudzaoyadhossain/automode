@@ -213,13 +213,18 @@ export function FacebookView({
     return !Number.isNaN(ms) && Date.now() - ms < 90_000;
   }, [settings?.worker_heartbeat_at]);
 
-  const deletingSourceKeys = useMemo(() => {
-    return new Set(
-      deleteQueue
-        .filter((d) => d.status === 'pending' || d.status === 'processing')
-        .map((d) => d.source_key)
-    );
-  }, [deleteQueue]);
+  const isRowDeleting = (row: UnifiedReelRow): boolean => {
+    if (deletingKey === row.source_key) return true;
+    const cutoff = Date.now() - 3 * 60 * 1000;
+    return deleteQueue.some((d) => {
+      if (d.status !== 'pending' && d.status !== 'processing') return false;
+      const ts = new Date(d.created_at).getTime();
+      if (Number.isNaN(ts) || ts < cutoff) return false;
+      if (row.fb?.id && d.fb_history_id === row.fb.id) return true;
+      if (row.ig?.id && d.ig_history_id === row.ig.id) return true;
+      return d.source_key === row.source_key;
+    });
+  };
 
   const unifiedHistory = useMemo<UnifiedReelRow[]>(() => {
     const map = new Map<string, UnifiedReelRow>();
@@ -1091,8 +1096,7 @@ export function FacebookView({
                 : null;
               const fbBadge = renderStatusBadge(row.fb?.status, row.fb?.error_message);
               const igBadge = renderStatusBadge(row.ig?.status, row.ig?.error_message);
-              const isDeleting =
-                deletingKey === row.source_key || deletingSourceKeys.has(row.source_key);
+              const isDeleting = isRowDeleting(row);
               const isConfirming = confirmDeleteKey === row.source_key;
 
               return (
@@ -1256,8 +1260,7 @@ export function FacebookView({
                     : null;
                   const fbBadge = renderStatusBadge(row.fb?.status);
                   const igBadge = renderStatusBadge(row.ig?.status);
-                  const isDeleting =
-                    deletingKey === row.source_key || deletingSourceKeys.has(row.source_key);
+                  const isDeleting = isRowDeleting(row);
                   const isConfirming = confirmDeleteKey === row.source_key;
 
                   return (

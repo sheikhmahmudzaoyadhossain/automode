@@ -8,7 +8,7 @@ and deletes the Supabase record immediately without blocking.
 """
 import asyncio
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from playwright.async_api import async_playwright
 
@@ -226,7 +226,20 @@ async def process_delete_job(job: dict) -> None:
     add_log("SCHEDULER", "info", f"Reel removed ({source_key}): {summary}")
 
 
+async def expire_stale_processing() -> None:
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+    try:
+        sb_fetch(
+            f"reel_delete_queue?status=eq.processing&created_at=lt.{cutoff}",
+            "PATCH",
+            {"status": "failed", "error_message": "Expired stale processing lock"},
+        )
+    except Exception:
+        pass
+
+
 async def process_pending_deletions() -> None:
+    await expire_stale_processing()
     jobs = sb_fetch("reel_delete_queue?status=eq.pending&order=created_at.asc&limit=5") or []
     for job in jobs:
         await process_delete_job(job)

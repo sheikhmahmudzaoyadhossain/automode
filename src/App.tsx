@@ -138,7 +138,12 @@ export function App() {
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
       supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
       supabase.from('ig_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
-      supabase.from('reel_delete_queue').select('*').in('status', ['pending', 'processing']).limit(50),
+      supabase
+        .from('reel_delete_queue')
+        .select('*')
+        .in('status', ['pending', 'processing'])
+        .gte('created_at', new Date(Date.now() - 5 * 60 * 1000).toISOString())
+        .limit(50),
       supabase.from('safe_photos_sync').select('*').order('filename', { ascending: true }).limit(250),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
