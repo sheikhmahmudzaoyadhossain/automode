@@ -46,13 +46,34 @@ PROFILE_DIR = WORKER_DIR / ".ig_profile"
 
 
 def upsert_ig_reel_history(payload: dict) -> None:
+    """Upsert into ig_reels_history using exact live Supabase columns with detailed error logging."""
     prefer = "resolution=merge-duplicates,return=representation"
+    clean_payload = {
+        "source_key": payload["source_key"],
+        "hook_text": payload.get("hook_text") or "Instagram Reel",
+        "first_comment": payload.get("first_comment") or "",
+        "reel_url": payload.get("reel_url"),
+        "status": payload.get("status") or "published",
+        "error_message": payload.get("error_message"),
+    }
     try:
-        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", payload, prefer=prefer)
-    except urllib.error.HTTPError:
-        fallback = dict(payload)
-        fallback.pop("comment_posted", None)
-        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", fallback, prefer=prefer)
+        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", clean_payload, prefer=prefer)
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        print(f"[IG_REELS] ig_reels_history upsert HTTP {exc.code}: {err_body}", flush=True)
+        # Retry with minimal required fields without error_message if needed
+        minimal = {
+            "source_key": clean_payload["source_key"],
+            "hook_text": clean_payload["hook_text"],
+            "first_comment": clean_payload["first_comment"],
+            "reel_url": clean_payload["reel_url"],
+            "status": clean_payload["status"],
+        }
+        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", minimal, prefer=prefer)
 
 
 async def _human_delay(min_s: float = 0.5, max_s: float = 1.0):
@@ -302,32 +323,61 @@ async def publish_ig_reel_playwright(
 
             # Wait for share confirmation
             confirmed = False
-            for _ in range(50):
+            for _ in range(45):
                 await asyncio.sleep(1.5)
                 if page.is_closed():
                     break
+                if "/reel/" in page.url or "/p/" in page.url:
+                    confirmed = True
+                    result["reel_url"] = page.url
+                    break
+                try:
+                    dialog_text = (await page.locator('div[role="dialog"]').first.inner_text(timeout=500)).lower()
+                    if (
+                        "your reel has been shared" in dialog_text
+                        or "your post has been shared" in dialog_text
+                        or "reel shared" in dialog_text
+                        or "post shared" in dialog_text
+                    ):
+                        confirmed = True
+                        break
+                except Exception:
+                    pass
                 for done_sel in (
                     'span:has-text("Your reel has been shared")',
+                    'h2:has-text("Your reel has been shared")',
                     'span:has-text("Your post has been shared")',
                     'h3:has-text("Reel shared")',
                     'h3:has-text("Post shared")',
                 ):
-                    if await _safe_visible(page.locator(done_sel).first, timeout_ms=400):
+                    if await _safe_visible(page.locator(done_sel).first, timeout_ms=350):
                         confirmed = True
                         break
                 if confirmed:
                     break
 
-            if not confirmed:
-                add_log("SCHEDULER", "warn", "Instagram share confirmation timed out; check profile.")
+            if confirmed:
+                add_log("SCHEDULER", "info", "IG Reel [6/6]: share confirmed (Your reel has been shared)")
+                # Close the confirmation modal if still open
+                await _click_first_visible(
+                    page,
+                    [
+                        'div[role="dialog"] button[aria-label="Close" i]',
+                        'svg[aria-label="Close"]',
+                    ],
+                    timeout_ms=1500,
+                )
+                await asyncio.sleep(1.0)
+            else:
+                add_log("SCHEDULER", "warn", "Instagram share confirmation timed out; checking profile for new reel.")
 
-            # Try to capture latest reel URL from profile
+            # Capture latest reel URL from profile if not already on /reel/ or /p/
             target_profile = profile_url.strip() or "https://www.instagram.com/"
-            if target_profile != "https://www.instagram.com/" and not page.is_closed():
+            if not result["reel_url"] and target_profile != "https://www.instagram.com/" and not page.is_closed():
                 try:
                     await page.goto(target_profile, wait_until="domcontentloaded")
                     await asyncio.sleep(2.5)
-                    reel_link = page.locator('a[href*="/reel/"]').first
+                    reel_link = page.locator('a[href*="/reel/"], a[href*="/p/"]').first
                     if await _safe_count(reel_link) > 0:
                         href = await reel_link.get_attribute("href")
                         if href:
@@ -336,6 +386,50 @@ async def publish_ig_reel_playwright(
                             )
                 except Exception:
                     pass
+
+            # Post first comment link on the published Instagram Reel
+            if result["reel_url"] and comment_url and not page.is_closed():
+                try:
+                    if page.url != result["reel_url"]:
+                        await page.goto(result["reel_url"], wait_until="domcontentloaded")
+                        await asyncio.sleep(2.5)
+
+                    comment_posted = False
+                    for c_sel in (
+                        'textarea[aria-label*="Add a comment" i]',
+                        'textarea[placeholder*="Add a comment" i]',
+                        'input[placeholder*="Add a comment" i]',
+                        'div[role="textbox"][aria-label*="Add a comment" i]',
+                    ):
+                        c_loc = page.locator(c_sel).first
+                        if await _safe_visible(c_loc, timeout_ms=3500):
+                            await c_loc.click()
+                            await asyncio.sleep(0.5)
+                            await c_loc.fill(comment_url)
+                            await asyncio.sleep(0.5)
+                            clicked_post = await _click_first_visible(
+                                page,
+                                [
+                                    'form button:has-text("Post")',
+                                    'form div[role="button"]:has-text("Post")',
+                                    'button:has-text("Post")',
+                                ],
+                                timeout_ms=2500,
+                            )
+                            if not clicked_post:
+                                await c_loc.press("Enter")
+                            await asyncio.sleep(2.0)
+                            comment_posted = True
+                            break
+
+                    result["comment_posted"] = comment_posted
+                    add_log(
+                        "SCHEDULER",
+                        "info" if comment_posted else "warn",
+                        f"IG First Comment ({comment_url}): {'posted' if comment_posted else 'comment box unavailable'}",
+                    )
+                except Exception as c_exc:
+                    add_log("SCHEDULER", "warn", f"IG First Comment skipped: {c_exc}")
 
             return result
         finally:
@@ -435,8 +529,12 @@ async def main():
         print("[IG_REELS] Skipped (ig_reels_enabled is OFF).", flush=True)
         return
 
-    history_rows = sb_fetch("ig_reels_history?status=eq.published&select=source_key") or []
-    posted_keys = {r["source_key"] for r in history_rows}
+    history_rows = sb_fetch("ig_reels_history?select=source_key,status") or []
+    posted_keys = {
+        r["source_key"]
+        for r in history_rows
+        if (r.get("status") or "").lower() == "published"
+    }
 
     source_mode = settings.get("ig_reels_source") or "safe_photos"
     if target_source_key:
@@ -498,20 +596,18 @@ async def main():
         upsert_ig_reel_history(
             {
                 "source_key": candidate["source_key"],
-                "image_url": candidate["image_url"],
                 "hook_text": reel_meta["hook_text"],
-                "caption": final_caption,
-                "first_comment_url": short_comment_url,
-                "ig_reel_url": reel_url,
-                "comment_posted": pub_result["comment_posted"],
+                "first_comment": short_comment_url,
+                "reel_url": reel_url,
                 "status": "published",
+                "error_message": None,
             }
         )
 
         add_log(
             "SCHEDULER",
             "success",
-            f"IG Reel published: {reel_meta['hook_text']} -> {reel_url or profile_url}",
+            f"IG Reel published: {reel_meta['hook_text']} -> {reel_url or profile_url} (comment_posted={pub_result['comment_posted']})",
         )
     except Exception as exc:
         if not dry_run:
@@ -519,16 +615,15 @@ async def main():
                 upsert_ig_reel_history(
                     {
                         "source_key": candidate["source_key"],
-                        "image_url": candidate["image_url"],
                         "hook_text": "IG Reel (failed)",
-                        "caption": "",
-                        "first_comment_url": candidate["comment_url"],
+                        "first_comment": candidate["comment_url"],
+                        "reel_url": None,
                         "status": "failed",
                         "error_message": str(exc),
                     }
                 )
-            except Exception:
-                pass
+            except Exception as db_exc:
+                print(f"[IG_REELS] Failed to record error in ig_reels_history: {db_exc}", flush=True)
             add_log("SCHEDULER", "error", f"IG Reel failed: {exc}")
         raise
     finally:

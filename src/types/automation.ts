@@ -129,13 +129,15 @@ export interface FbReelHistoryItem {
 export interface IgReelHistoryItem {
   id: string;
   source_key: string;
-  image_url: string;
+  image_url?: string;
   hook_text: string;
-  caption: string;
-  first_comment_url: string;
-  ig_reel_url: string | null;
+  caption?: string;
+  first_comment?: string;
+  first_comment_url?: string;
+  reel_url?: string | null;
+  ig_reel_url?: string | null;
   comment_posted?: boolean;
-  status: 'queued' | 'published' | 'failed';
+  status: 'queued' | 'published' | 'failed' | 'PUBLISHED' | 'FAILED';
   error_message: string | null;
   created_at: string;
 }

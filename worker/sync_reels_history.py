@@ -134,7 +134,7 @@ async def _check_ig_reels(ig_rows: list[dict], ig_profile_url: str) -> tuple[int
                     pass
 
             for row in ig_rows:
-                ig_url = (row.get("ig_reel_url") or "").strip()
+                ig_url = (row.get("reel_url") or row.get("ig_reel_url") or "").strip()
                 if not ig_url:
                     continue
                 path_part = ig_url.replace("https://www.instagram.com", "").strip("/")

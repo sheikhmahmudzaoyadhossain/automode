@@ -95,7 +95,7 @@ function resolveHistoryThumbnail(
 }
 
 function renderStatusBadge(
-  status: 'queued' | 'published' | 'failed' | null | undefined,
+  status: string | null | undefined,
   errorMessage?: string | null
 ) {
   const s = (status || '').toLowerCase();
@@ -237,10 +237,12 @@ export function FacebookView({
     }
 
     for (const ig of igHistory) {
+      const igComment = ig.first_comment || ig.first_comment_url || '';
       const existing = map.get(ig.source_key);
       if (existing) {
         existing.ig = ig;
         if (!existing.image_url && ig.image_url) existing.image_url = ig.image_url;
+        if (!existing.first_comment_url && igComment) existing.first_comment_url = igComment;
         if ((!existing.hook_text || existing.hook_text.includes('failed')) && ig.hook_text) {
           existing.hook_text = ig.hook_text;
         }
@@ -250,9 +252,9 @@ export function FacebookView({
       } else {
         map.set(ig.source_key, {
           source_key: ig.source_key,
-          image_url: ig.image_url,
+          image_url: ig.image_url || '',
           hook_text: ig.hook_text,
-          first_comment_url: ig.first_comment_url,
+          first_comment_url: igComment,
           created_at: ig.created_at,
           fb: null,
           ig,
@@ -421,7 +423,7 @@ export function FacebookView({
         fb_history_id: row.fb?.id ?? null,
         ig_history_id: row.ig?.id ?? null,
         fb_reel_url: row.fb?.fb_reel_url ?? null,
-        ig_reel_url: row.ig?.ig_reel_url ?? null,
+        ig_reel_url: row.ig?.reel_url || row.ig?.ig_reel_url || null,
       });
     } finally {
       setDeletingKey(null);
@@ -1169,9 +1171,9 @@ export function FacebookView({
                             {igBadge.label}
                           </span>
                         )}
-                        {row.ig?.ig_reel_url && (
+                        {(row.ig?.reel_url || row.ig?.ig_reel_url) && (
                           <a
-                            href={row.ig.ig_reel_url}
+                            href={row.ig?.reel_url || row.ig?.ig_reel_url || '#'}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-0.5 text-fuchsia-400 hover:underline"
@@ -1331,9 +1333,9 @@ export function FacebookView({
                               {igBadge.label}
                             </span>
                           )}
-                          {row.ig?.ig_reel_url && (
+                          {(row.ig?.reel_url || row.ig?.ig_reel_url) && (
                             <a
-                              href={row.ig.ig_reel_url}
+                              href={row.ig?.reel_url || row.ig?.ig_reel_url || '#'}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-[11px] text-fuchsia-400 hover:underline"

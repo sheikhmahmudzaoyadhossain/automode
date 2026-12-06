@@ -191,16 +191,16 @@ create table if not exists public.fb_reels_history (
 create table if not exists public.ig_reels_history (
   id uuid primary key default gen_random_uuid(),
   source_key text not null unique,
-  image_url text not null,
   hook_text text not null,
-  caption text not null,
-  first_comment_url text not null,
-  ig_reel_url text,
-  comment_posted boolean not null default false,
-  status text not null default 'published' check (status in ('queued', 'published', 'failed')),
+  first_comment text not null default '',
+  reel_url text,
+  status text not null default 'published' check (status in ('queued', 'published', 'failed', 'PUBLISHED', 'FAILED')),
   error_message text,
   created_at timestamptz not null default now()
 );
+
+alter table public.ig_reels_history add column if not exists first_comment text not null default '';
+alter table public.ig_reels_history add column if not exists reel_url text;
 
 create table if not exists public.reel_delete_queue (
   id uuid primary key default gen_random_uuid(),
