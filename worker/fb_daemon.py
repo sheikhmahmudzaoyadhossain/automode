@@ -92,6 +92,7 @@ async def daemon_loop():
             manual_trigger = (row.get("manual_reel_trigger") or "").strip().lower()
             manual_source_key = (row.get("manual_reel_source_key") or "").strip()
             ig_sync_requested = bool(row.get("ig_profile_sync_requested"))
+            reels_history_sync_requested = bool(row.get("reels_history_sync_requested"))
 
             if target_url:
                 log.info("Picked up scrape job: %s", target_url)
@@ -148,6 +149,24 @@ async def daemon_loop():
                             sb_fetch("automation_settings?id=eq.1", "PATCH", {"manual_reel_trigger": ""})
                         except Exception:
                             log.exception("Failed to clear manual_reel_trigger")
+
+            if reels_history_sync_requested:
+                log.info("Picked up reels_history_sync_requested=true")
+                try:
+                    await _run_worker_script("sync_reels_history.py")
+                except Exception as hsync_exc:
+                    log.exception("Reels history sync failed")
+                    add_log("error", f"Reels history sync failed: {hsync_exc}")
+                finally:
+                    try:
+                        sb_fetch(
+                            "automation_settings?id=eq.1",
+                            "PATCH",
+                            {"reels_history_sync_requested": False},
+                        )
+                        log.info("Cleared reels_history_sync_requested.")
+                    except Exception:
+                        log.exception("Failed to clear reels_history_sync_requested")
 
             try:
                 del_jobs = sb_fetch("reel_delete_queue?status=eq.pending&order=created_at.asc&limit=3") or []

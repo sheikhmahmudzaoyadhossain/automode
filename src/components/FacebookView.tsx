@@ -50,6 +50,7 @@ interface FacebookViewProps {
   onSyncSafePhotos: () => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
   onManualPostReel: (platform: 'facebook' | 'instagram' | 'both', sourceKey?: string) => Promise<void>;
+  onSyncReelsHistory: () => Promise<void>;
   onDeleteUnifiedReel: (payload: DeleteUnifiedPayload) => Promise<void>;
 }
 
@@ -93,12 +94,21 @@ function resolveHistoryThumbnail(
   return null;
 }
 
-function renderStatusBadge(status: 'queued' | 'published' | 'failed' | null | undefined) {
+function renderStatusBadge(
+  status: 'queued' | 'published' | 'failed' | null | undefined,
+  errorMessage?: string | null
+) {
   const s = (status || '').toLowerCase();
   if (s === 'published') {
     return {
       label: 'PUBLISHED',
       classes: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  if (s === 'failed' && (errorMessage || '').toLowerCase().startsWith('missing on')) {
+    return {
+      label: 'MISSING',
+      classes: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
     };
   }
   if (s === 'failed') {
@@ -132,6 +142,7 @@ export function FacebookView({
   onSyncSafePhotos,
   onTriggerPhotoScrape,
   onManualPostReel,
+  onSyncReelsHistory,
   onDeleteUnifiedReel,
 }: FacebookViewProps) {
   // Instagram settings state
@@ -186,6 +197,7 @@ export function FacebookView({
 
   // Manual post & unified delete state
   const [postingTarget, setPostingTarget] = useState<'facebook' | 'instagram' | 'both' | null>(null);
+  const [syncingHistory, setSyncingHistory] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
@@ -1030,13 +1042,35 @@ export function FacebookView({
 
       {/* 6. Unified Reels Queue & Published History (Facebook + Instagram) */}
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
             <Film className="h-4 w-4 text-blue-400" />
             <h3 className="text-sm font-bold text-white">
               Reels Queue &amp; Published History ({unifiedHistory.length})
             </h3>
           </div>
+          <button
+            type="button"
+            disabled={syncingHistory || Boolean(settings?.reels_history_sync_requested)}
+            onClick={async () => {
+              setSyncingHistory(true);
+              try {
+                await onSyncReelsHistory();
+              } finally {
+                setSyncingHistory(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#090d16] px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${
+                syncingHistory || settings?.reels_history_sync_requested
+                  ? 'animate-spin text-emerald-400'
+                  : ''
+              }`}
+            />
+            {syncingHistory || settings?.reels_history_sync_requested ? 'Syncing...' : 'Sync'}
+          </button>
         </div>
 
         {/* Mobile Stacked Cards */}
@@ -1050,8 +1084,8 @@ export function FacebookView({
               const thumbUrl = !brokenThumbs[row.source_key]
                 ? resolveHistoryThumbnail(row.image_url, row.source_key, safePhotos)
                 : null;
-              const fbBadge = renderStatusBadge(row.fb?.status);
-              const igBadge = renderStatusBadge(row.ig?.status);
+              const fbBadge = renderStatusBadge(row.fb?.status, row.fb?.error_message);
+              const igBadge = renderStatusBadge(row.ig?.status, row.ig?.error_message);
               const isDeleting =
                 deletingKey === row.source_key || deletingSourceKeys.has(row.source_key);
               const isConfirming = confirmDeleteKey === row.source_key;

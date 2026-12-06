@@ -742,6 +742,27 @@ export function App() {
                 await refreshAll();
               }}
               onManualPostReel={handleManualPostReel}
+              onSyncReelsHistory={async () => {
+                if (!session?.access_token) return;
+                const res = await fetch('/api/sync-reels-history', {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                });
+                const data = (await res.json()) as { error?: string; workerOnline?: boolean };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to queue Reels History sync', 'error');
+                  return;
+                }
+                showToast(
+                  data.workerOnline
+                    ? 'Syncing Reels History with Facebook & Instagram...'
+                    : 'Reels History sync queued — start worker/fb_daemon.py on PC.',
+                  data.workerOnline ? 'info' : 'info'
+                );
+                await refreshAll();
+              }}
               onDeleteUnifiedReel={async (payload) => {
                 if (!session?.access_token) return;
                 const res = await fetch('/api/delete-reel', {

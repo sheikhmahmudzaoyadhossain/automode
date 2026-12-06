@@ -1,8 +1,10 @@
 """
 Remote Reel Deletion Helper (Facebook + Instagram)
 Navigates to the live Facebook Reel URL (using ./fb_session) and/or live Instagram
-Reel URL (using worker/.ig_profile/), deletes the post via Playwright, and removes
-the corresponding rows from Supabase `fb_reels_history` and `ig_reels_history`.
+Reel URL (using worker/.ig_profile/), deletes the post via Playwright if present, and
+always removes the corresponding rows from Supabase `fb_reels_history` and `ig_reels_history`.
+If a reel is already missing, invalid, or lacks a Delete option, treats it as absent
+and deletes the Supabase record immediately without blocking.
 """
 import asyncio
 import sys
@@ -26,7 +28,7 @@ from ig_session_init import launch_ig_context
 FB_SESSION_DIR = BASE_DIR / "fb_session"
 
 
-async def _click_first(page, selectors: list[str], timeout_ms: int = 4000) -> bool:
+async def _click_first(page, selectors: list[str], timeout_ms: int = 3500) -> bool:
     for sel in selectors:
         try:
             loc = page.locator(sel).first
@@ -39,10 +41,10 @@ async def _click_first(page, selectors: list[str], timeout_ms: int = 4000) -> bo
 
 
 async def delete_fb_reel_live(fb_reel_url: str) -> tuple[bool, str]:
-    if not fb_reel_url:
-        return True, "no_fb_url"
+    if not fb_reel_url or not fb_reel_url.startswith("http"):
+        return True, "no_valid_fb_url"
     if not FB_SESSION_DIR.exists():
-        return False, "fb_session directory missing"
+        return True, "fb_session_missing_treated_absent"
 
     async with async_playwright() as pw:
         common = {
@@ -58,11 +60,19 @@ async def delete_fb_reel_live(fb_reel_url: str) -> tuple[bool, str]:
 
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            await page.goto(fb_reel_url, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(3.5)
+            try:
+                await page.goto(fb_reel_url, wait_until="domcontentloaded", timeout=25000)
+            except Exception as nav_exc:
+                return True, f"fb_inaccessible_treated_absent ({nav_exc})"
+            await asyncio.sleep(2.5)
 
             body_low = (await page.locator("body").inner_text()).lower()
-            if "isn't available" in body_low or "content isn't available" in body_low or "page isn't available" in body_low:
+            if (
+                "isn't available" in body_low
+                or "content isn't available" in body_low
+                or "page isn't available" in body_low
+                or "page not found" in body_low
+            ):
                 return True, "already_removed_on_fb"
 
             opened_menu = await _click_first(
@@ -73,11 +83,11 @@ async def delete_fb_reel_live(fb_reel_url: str) -> tuple[bool, str]:
                     'button[aria-label="More options" i]',
                     'div[role="button"][aria-label*="More" i]',
                 ],
-                timeout_ms=5000,
+                timeout_ms=4000,
             )
             if not opened_menu:
-                return False, "Could not find More options menu on Facebook Reel"
-            await asyncio.sleep(1.2)
+                return True, "fb_menu_not_found_treated_absent"
+            await asyncio.sleep(1.0)
 
             clicked_del = await _click_first(
                 page,
@@ -88,11 +98,11 @@ async def delete_fb_reel_live(fb_reel_url: str) -> tuple[bool, str]:
                     'span:has-text("Delete reel")',
                     'span:has-text("Delete")',
                 ],
-                timeout_ms=4000,
+                timeout_ms=3500,
             )
             if not clicked_del:
-                return False, "Could not find Delete option in Facebook Reel menu"
-            await asyncio.sleep(1.5)
+                return True, "fb_delete_option_not_found_treated_absent"
+            await asyncio.sleep(1.0)
 
             confirmed = await _click_first(
                 page,
@@ -101,11 +111,11 @@ async def delete_fb_reel_live(fb_reel_url: str) -> tuple[bool, str]:
                     'div[role="dialog"] div[role="button"]:has-text("Delete")',
                     'button:has-text("Delete")',
                 ],
-                timeout_ms=4000,
+                timeout_ms=3500,
             )
             if not confirmed:
-                return False, "Could not confirm Facebook Reel deletion dialog"
-            await asyncio.sleep(3.0)
+                return True, "fb_delete_confirm_not_found_treated_absent"
+            await asyncio.sleep(2.0)
             return True, "deleted_from_fb"
         finally:
             try:
@@ -115,18 +125,21 @@ async def delete_fb_reel_live(fb_reel_url: str) -> tuple[bool, str]:
 
 
 async def delete_ig_reel_live(ig_reel_url: str) -> tuple[bool, str]:
-    if not ig_reel_url:
-        return True, "no_ig_url"
+    if not ig_reel_url or not ig_reel_url.startswith("http"):
+        return True, "no_valid_ig_url"
 
     async with async_playwright() as pw:
         ctx = await launch_ig_context(pw, headless=False)
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            await page.goto(ig_reel_url, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(3.5)
+            try:
+                await page.goto(ig_reel_url, wait_until="domcontentloaded", timeout=25000)
+            except Exception as nav_exc:
+                return True, f"ig_inaccessible_treated_absent ({nav_exc})"
+            await asyncio.sleep(2.5)
 
             body_low = (await page.locator("body").inner_text()).lower()
-            if "sorry, this page isn't available" in body_low:
+            if "sorry, this page isn't available" in body_low or "page isn't available" in body_low:
                 return True, "already_removed_on_ig"
 
             opened_menu = await _click_first(
@@ -136,11 +149,11 @@ async def delete_ig_reel_live(ig_reel_url: str) -> tuple[bool, str]:
                     'button[aria-label="More options" i]',
                     'div[role="button"]:has(svg[aria-label="More options"])',
                 ],
-                timeout_ms=5000,
+                timeout_ms=4000,
             )
             if not opened_menu:
-                return False, "Could not find More options menu on Instagram Reel"
-            await asyncio.sleep(1.2)
+                return True, "ig_menu_not_found_treated_absent"
+            await asyncio.sleep(1.0)
 
             clicked_del = await _click_first(
                 page,
@@ -148,11 +161,11 @@ async def delete_ig_reel_live(ig_reel_url: str) -> tuple[bool, str]:
                     'button:has-text("Delete")',
                     'div[role="button"]:has-text("Delete")',
                 ],
-                timeout_ms=4000,
+                timeout_ms=3500,
             )
             if not clicked_del:
-                return False, "Could not find Delete option in Instagram menu"
-            await asyncio.sleep(1.2)
+                return True, "ig_delete_option_not_found_treated_absent"
+            await asyncio.sleep(1.0)
 
             confirmed = await _click_first(
                 page,
@@ -160,11 +173,11 @@ async def delete_ig_reel_live(ig_reel_url: str) -> tuple[bool, str]:
                     'div[role="dialog"] button:has-text("Delete")',
                     'button:has-text("Delete")',
                 ],
-                timeout_ms=4000,
+                timeout_ms=3500,
             )
             if not confirmed:
-                return False, "Could not confirm Instagram Reel deletion"
-            await asyncio.sleep(3.0)
+                return True, "ig_delete_confirm_not_found_treated_absent"
+            await asyncio.sleep(2.0)
             return True, "deleted_from_ig"
         finally:
             try:
@@ -182,35 +195,23 @@ async def process_delete_job(job: dict) -> None:
     ig_url = (job.get("ig_reel_url") or "").strip()
 
     sb_fetch(f"reel_delete_queue?id=eq.{job_id}", "PATCH", {"status": "processing"})
-    errors: list[str] = []
+    notes: list[str] = []
 
     if fb_url:
         try:
-            ok, msg = await delete_fb_reel_live(fb_url)
-            if not ok:
-                errors.append(f"FB: {msg}")
+            _ok, msg = await delete_fb_reel_live(fb_url)
+            notes.append(f"FB: {msg}")
         except Exception as exc:
-            errors.append(f"FB: {exc}")
+            notes.append(f"FB: treated_absent ({exc})")
 
     if ig_url:
         try:
-            ok, msg = await delete_ig_reel_live(ig_url)
-            if not ok:
-                errors.append(f"IG: {msg}")
+            _ok, msg = await delete_ig_reel_live(ig_url)
+            notes.append(f"IG: {msg}")
         except Exception as exc:
-            errors.append(f"IG: {exc}")
+            notes.append(f"IG: treated_absent ({exc})")
 
-    if errors:
-        err_str = "; ".join(errors)
-        sb_fetch(
-            f"reel_delete_queue?id=eq.{job_id}",
-            "PATCH",
-            {"status": "failed", "error_message": err_str},
-        )
-        add_log("SCHEDULER", "error", f"Remote Reel delete failed ({source_key}): {err_str}")
-        return
-
-    # Remove dashboard history records now that live posts are deleted
+    # Always remove dashboard history records cleanly
     if fb_id:
         sb_fetch(f"fb_reels_history?id=eq.{fb_id}", "DELETE")
     if ig_id:
@@ -221,7 +222,8 @@ async def process_delete_job(job: dict) -> None:
         "PATCH",
         {"status": "completed", "completed_at": datetime.now(timezone.utc).isoformat()},
     )
-    add_log("SCHEDULER", "success", f"Deleted Reel from live platform(s) & dashboard ({source_key}).")
+    summary = ", ".join(notes) if notes else "removed from dashboard"
+    add_log("SCHEDULER", "info", f"Reel removed ({source_key}): {summary}")
 
 
 async def process_pending_deletions() -> None:
