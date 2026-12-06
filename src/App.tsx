@@ -7,6 +7,7 @@ import type {
   AutomationSettings,
   AutomationSource,
   FbReelHistoryItem,
+  IgReelHistoryItem,
   NavTab,
   SafePhotoSyncItem,
 } from './types/automation';
@@ -18,6 +19,7 @@ import { DashboardView } from './components/DashboardView';
 import { DirectLinksView } from './components/DirectLinksView';
 import { TelegramBotView } from './components/TelegramBotView';
 import { FacebookView } from './components/FacebookView';
+import { InstagramView } from './components/InstagramView';
 import { LogHistoryView } from './components/LogHistoryView';
 import { R2StorageView } from './components/R2StorageView';
 import { SettingsView } from './components/SettingsView';
@@ -32,6 +34,7 @@ export function App() {
   const [settings, setSettings] = useState<AutomationSettings | null>(null);
   const [logs, setLogs] = useState<AutomationLog[]>([]);
   const [fbReelsHistory, setFbReelsHistory] = useState<FbReelHistoryItem[]>([]);
+  const [igReelsHistory, setIgReelsHistory] = useState<IgReelHistoryItem[]>([]);
   const [safePhotos, setSafePhotos] = useState<SafePhotoSyncItem[]>([]);
 
   const [running, setRunning] = useState(false);
@@ -71,17 +74,19 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    const [srcRes, qRes, setRes, logRes, fbRes, safePhotosRes] = await Promise.all([
+    const [srcRes, qRes, setRes, logRes, fbRes, igRes, safePhotosRes] = await Promise.all([
       supabase.from('automation_sources').select('*').order('created_at', { ascending: true }),
       supabase.from('automation_queue').select('*').order('created_at', { ascending: false }).limit(200),
       supabase.from('automation_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
       supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
+      supabase.from('ig_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
       supabase.from('safe_photos_sync').select('*').order('filename', { ascending: true }).limit(250),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
     if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
     if (fbRes.data) setFbReelsHistory(fbRes.data as FbReelHistoryItem[]);
+    if (igRes.data) setIgReelsHistory(igRes.data as IgReelHistoryItem[]);
     if (safePhotosRes.data) setSafePhotos(safePhotosRes.data as SafePhotoSyncItem[]);
     if (setRes.data) {
       const loaded = setRes.data as AutomationSettings;
@@ -428,6 +433,28 @@ export function App() {
     }
   };
 
+  const handleManualPostReel = async (platform: 'facebook' | 'instagram' | 'both') => {
+    if (!session?.access_token) return;
+    const res = await fetch('/api/trigger-reel-post', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ platform }),
+    });
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      showToast(data.error || 'Failed to queue manual Reel post', 'error');
+      return;
+    }
+    showToast(
+      `Manual ${platform === 'instagram' ? 'Instagram' : 'Facebook'} Reel post queued for active worker!`,
+      'success'
+    );
+    await refreshAll();
+  };
+
   const handleClearLogs = async () => {
     await supabase
       .from('automation_logs')
@@ -624,6 +651,7 @@ export function App() {
                 );
                 await refreshAll();
               }}
+              onManualPostReel={() => handleManualPostReel('facebook')}
               onDeleteReelHistory={async (id) => {
                 const { error } = await supabase
                   .from('fb_reels_history')
@@ -641,6 +669,34 @@ export function App() {
                   message: `Deleted failed Reel history item (${id}).`,
                 });
                 showToast('Deleted failed Reel record.', 'success');
+              }}
+            />
+          )}
+
+          {activeTab === 'instagram' && (
+            <InstagramView
+              settings={settings}
+              history={igReelsHistory}
+              safePhotos={safePhotos}
+              onSaveIgSettings={handleSaveSettings}
+              onManualPostReel={() => handleManualPostReel('instagram')}
+              onDeleteReelHistory={async (id) => {
+                const { error } = await supabase
+                  .from('ig_reels_history')
+                  .delete()
+                  .eq('id', id)
+                  .eq('status', 'failed');
+                if (error) {
+                  showToast(error.message, 'error');
+                  return;
+                }
+                setIgReelsHistory((prev) => prev.filter((r) => r.id !== id));
+                await supabase.from('automation_logs').insert({
+                  stage: 'SCHEDULER',
+                  level: 'info',
+                  message: `Deleted failed Instagram Reel history item (${id}).`,
+                });
+                showToast('Deleted failed Instagram Reel record.', 'success');
               }}
             />
           )}

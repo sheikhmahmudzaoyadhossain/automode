@@ -1,0 +1,358 @@
+"""
+Automated Instagram Reels Publisher (Playwright Persistent Profile)
+Mirrors fb_reels_worker.py:
+  1. Read settings from AutoMode Supabase (ig_reels_enabled, ig_reels_source, ig_profile_url).
+  2. Pick the next unposted SFW image/pair via pick_next_image(), skipping source_key in ig_reels_history.
+  3. Render a 1080x1920 9s MP4 Reel via reel_maker.create_reel().
+  4. Launch Playwright with worker/.ig_profile, open Instagram Create modal, upload .mp4,
+     paste caption + hashtags, and share.
+  5. Log to ig_reels_history + automation_logs and clean up temp .mp4.
+
+Run:
+  python worker/ig_reels_worker.py            # Respects ig_reels_enabled
+  python worker/ig_reels_worker.py --force    # Run even if toggle is OFF (Manual Post)
+  python worker/ig_reels_worker.py --dry-run  # Render 1 sample Reel locally without publishing
+  python worker/ig_reels_worker.py --login    # Open persistent Chrome profile to log into Instagram
+"""
+import asyncio
+import os
+import random
+import sys
+import tempfile
+import urllib.error
+from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+WORKER_DIR = Path(__file__).resolve().parent
+if str(WORKER_DIR) not in sys.path:
+    sys.path.insert(0, str(WORKER_DIR))
+
+from fb_reels_worker import (
+    BRIDGE_BASE_URL,
+    add_log,
+    create_safe_short_link,
+    pick_next_image,
+    sb_fetch,
+)
+from ig_session_init import has_ig_session, launch_ig_context, main as ig_login_main
+from reel_maker import create_reel
+
+PROFILE_DIR = WORKER_DIR / ".ig_profile"
+
+
+def upsert_ig_reel_history(payload: dict) -> None:
+    prefer = "resolution=merge-duplicates,return=representation"
+    try:
+        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", payload, prefer=prefer)
+    except urllib.error.HTTPError:
+        fallback = dict(payload)
+        fallback.pop("comment_posted", None)
+        sb_fetch("ig_reels_history?on_conflict=source_key", "POST", fallback, prefer=prefer)
+
+
+async def _human_delay(min_s: float = 1.0, max_s: float = 2.0):
+    await asyncio.sleep(random.uniform(min_s, max_s))
+
+
+async def _click_first_visible(page, selectors: list[str], timeout_ms: int = 5000) -> bool:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if await loc.is_visible(timeout=timeout_ms):
+                await loc.click()
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def publish_ig_reel_playwright(
+    mp4_path: str,
+    caption: str,
+    comment_url: str,
+    profile_url: str,
+) -> dict:
+    from playwright.async_api import async_playwright
+
+    result = {
+        "reel_url": None,
+        "comment_posted": False,
+    }
+
+    async with async_playwright() as pw:
+        context = await launch_ig_context(pw, headless=False)
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            await page.goto("https://www.instagram.com/", wait_until="domcontentloaded")
+            await _human_delay(2.5, 4.0)
+
+            # Dismiss "Not Now" prompts if present
+            await _click_first_visible(
+                page,
+                [
+                    'button:has-text("Not Now")',
+                    'button:has-text("Not now")',
+                ],
+                timeout_ms=2500,
+            )
+
+            logged_in = await has_ig_session(context)
+            if not logged_in:
+                login_field = page.locator('input[name="username"]').first
+                if await login_field.is_visible(timeout=2000):
+                    raise RuntimeError(
+                        "Instagram session is not logged in. Run: python worker/ig_session_init.py --login"
+                    )
+
+            # Mark session verified in Supabase
+            try:
+                sb_fetch("automation_settings?id=eq.1", "PATCH", {"ig_session_verified": True})
+            except Exception:
+                pass
+
+            # Open Create dialog
+            opened = await _click_first_visible(
+                page,
+                [
+                    'a:has(svg[aria-label="New post"])',
+                    'svg[aria-label="New post"]',
+                    'a[role="link"]:has-text("Create")',
+                    'span:has-text("Create")',
+                ],
+                timeout_ms=5000,
+            )
+            if not opened:
+                raise RuntimeError("Could not locate Instagram 'Create' button.")
+            await _human_delay(1.0, 1.8)
+
+            # If Create opens a submenu with "Post", click it
+            await _click_first_visible(
+                page,
+                [
+                    'a:has-text("Post")',
+                    'span:has-text("Post")',
+                ],
+                timeout_ms=2000,
+            )
+            await _human_delay(1.0, 1.5)
+
+            # Upload video file
+            file_input = page.locator('input[type="file"]').first
+            if await file_input.count() > 0:
+                await file_input.set_input_files(mp4_path)
+            else:
+                async with page.expect_file_chooser(timeout=10000) as fc_info:
+                    await _click_first_visible(
+                        page,
+                        [
+                            'button:has-text("Select from computer")',
+                            'button:has-text("Select From Computer")',
+                        ],
+                        timeout_ms=4000,
+                    )
+                fc = await fc_info.value
+                await fc.set_files(mp4_path)
+
+            await _human_delay(2.5, 4.0)
+
+            # Dismiss "Video posts are now shared as reels" OK modal if shown
+            await _click_first_visible(
+                page,
+                ['button:has-text("OK")'],
+                timeout_ms=2500,
+            )
+
+            # Click Next (Crop -> Edit -> Caption) up to 2 times
+            for _ in range(2):
+                clicked_next = await _click_first_visible(
+                    page,
+                    [
+                        'div[role="dialog"] button:has-text("Next")',
+                        'div[role="dialog"] div[role="button"]:has-text("Next")',
+                        'button:has-text("Next")',
+                    ],
+                    timeout_ms=6000,
+                )
+                if clicked_next:
+                    await _human_delay(1.5, 2.5)
+
+            # Fill caption
+            caption_text = f"{caption}\n\n🔗 {comment_url}".strip()
+            for cap_sel in (
+                'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
+                'div[role="dialog"] textarea[aria-label*="caption" i]',
+                'div[aria-label*="Write a caption" i]',
+            ):
+                loc = page.locator(cap_sel).first
+                try:
+                    if await loc.is_visible(timeout=4000):
+                        await loc.click()
+                        await loc.fill(caption_text)
+                        break
+                except Exception:
+                    continue
+
+            await _human_delay(1.0, 1.8)
+
+            # Click Share
+            shared = await _click_first_visible(
+                page,
+                [
+                    'div[role="dialog"] button:has-text("Share")',
+                    'div[role="dialog"] div[role="button"]:has-text("Share")',
+                    'button:has-text("Share")',
+                ],
+                timeout_ms=6000,
+            )
+            if not shared:
+                raise RuntimeError("Could not locate Instagram 'Share' button.")
+
+            # Wait for share confirmation
+            confirmed = False
+            for _ in range(36):
+                await asyncio.sleep(2.5)
+                for done_sel in (
+                    'span:has-text("Your reel has been shared")',
+                    'span:has-text("Your post has been shared")',
+                    'h3:has-text("Reel shared")',
+                    'h3:has-text("Post shared")',
+                ):
+                    try:
+                        if await page.locator(done_sel).first.is_visible(timeout=500):
+                            confirmed = True
+                            break
+                    except Exception:
+                        pass
+                if confirmed:
+                    break
+
+            if not confirmed:
+                add_log("SCHEDULER", "warn", "Instagram share confirmation timed out; check profile.")
+
+            # Try to capture latest reel URL from profile
+            target_profile = profile_url.strip() or "https://www.instagram.com/"
+            if target_profile != "https://www.instagram.com/":
+                try:
+                    await page.goto(target_profile, wait_until="domcontentloaded")
+                    await asyncio.sleep(3)
+                    reel_link = page.locator('a[href*="/reel/"]').first
+                    if await reel_link.count() > 0:
+                        href = await reel_link.get_attribute("href")
+                        if href:
+                            result["reel_url"] = (
+                                href if href.startswith("http") else f"https://www.instagram.com{href}"
+                            )
+                except Exception:
+                    pass
+
+            return result
+        finally:
+            try:
+                await context.close()
+            except Exception:
+                pass
+
+
+async def main():
+    if "--login" in sys.argv:
+        await ig_login_main()
+        return
+
+    force = "--force" in sys.argv
+    dry_run = "--dry-run" in sys.argv
+
+    print(f"[IG_REELS] [1/5] Loading automation_settings (force={force}, dry_run={dry_run})...", flush=True)
+    settings_rows = sb_fetch("automation_settings?id=eq.1&limit=1")
+    if not settings_rows:
+        raise RuntimeError("automation_settings (id=1) not found.")
+    settings = settings_rows[0]
+
+    if not settings.get("ig_reels_enabled") and not force and not dry_run:
+        print("[IG_REELS] Skipped (ig_reels_enabled is OFF).", flush=True)
+        return
+
+    history_rows = sb_fetch("ig_reels_history?status=eq.published&select=source_key") or []
+    posted_keys = {r["source_key"] for r in history_rows}
+
+    source_mode = settings.get("ig_reels_source") or "safe_photos"
+    print(f"[IG_REELS] [2/5] Fetching next unposted photo (source={source_mode}, posted={len(posted_keys)})...", flush=True)
+    candidate = pick_next_image(source_mode, posted_keys)
+    if not candidate:
+        add_log("SCHEDULER", "info", f"IG Auto-Reels: no unposted SFW images found (source={source_mode}).")
+        return
+
+    tmp_mp4 = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    tmp_mp4.close()
+
+    try:
+        print(f"[IG_REELS] [3/5] Rendering 9:16 MP4 Reel into {tmp_mp4.name}...", flush=True)
+        reel_meta = create_reel(
+            image_paths=candidate.get("image_paths") or [candidate["local_image_path"]],
+            output_mp4=tmp_mp4.name,
+        )
+
+        if dry_run:
+            print("[IG_REELS] Dry run complete — temp MP4 kept at:", tmp_mp4.name, flush=True)
+            return
+
+        profile_url = settings.get("ig_profile_url") or "https://www.instagram.com/"
+        bridge_domain = (settings.get("bridge_base_url") or BRIDGE_BASE_URL).strip().rstrip("/")
+        short_comment_url = create_safe_short_link(candidate["comment_url"], bridge_domain)
+
+        pub_result = await publish_ig_reel_playwright(
+            tmp_mp4.name,
+            reel_meta["caption"],
+            short_comment_url,
+            profile_url,
+        )
+        reel_url = pub_result.get("reel_url")
+
+        upsert_ig_reel_history(
+            {
+                "source_key": candidate["source_key"],
+                "image_url": candidate["image_url"],
+                "hook_text": reel_meta["hook_text"],
+                "caption": reel_meta["caption"],
+                "first_comment_url": short_comment_url,
+                "ig_reel_url": reel_url,
+                "comment_posted": pub_result["comment_posted"],
+                "status": "published",
+            }
+        )
+
+        add_log(
+            "SCHEDULER",
+            "success",
+            f"IG Reel published: {reel_meta['hook_text']} -> {reel_url or profile_url}",
+        )
+    except Exception as exc:
+        if not dry_run:
+            try:
+                upsert_ig_reel_history(
+                    {
+                        "source_key": candidate["source_key"],
+                        "image_url": candidate["image_url"],
+                        "hook_text": "IG Reel (failed)",
+                        "caption": "",
+                        "first_comment_url": candidate["comment_url"],
+                        "status": "failed",
+                        "error_message": str(exc),
+                    }
+                )
+            except Exception:
+                pass
+            add_log("SCHEDULER", "error", f"IG Reel failed: {exc}")
+        raise
+    finally:
+        if candidate["cleanup_image"] and os.path.exists(candidate["local_image_path"]):
+            os.remove(candidate["local_image_path"])
+        if not dry_run and os.path.exists(tmp_mp4.name):
+            os.remove(tmp_mp4.name)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -11,6 +11,7 @@ interface FacebookViewProps {
   onDeleteSafePhoto: (id: string) => Promise<void>;
   onSyncSafePhotos: () => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
+  onManualPostReel: () => Promise<void>;
   onDeleteReelHistory: (id: string) => Promise<void>;
 }
 
@@ -48,6 +49,7 @@ export function FacebookView({
   onDeleteSafePhoto,
   onSyncSafePhotos,
   onTriggerPhotoScrape,
+  onManualPostReel,
   onDeleteReelHistory,
 }: FacebookViewProps) {
   const [enabled, setEnabled] = useState(settings?.fb_reels_enabled ?? false);
@@ -72,6 +74,7 @@ export function FacebookView({
   );
   const [saving, setSaving] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [postingNow, setPostingNow] = useState(false);
   const [scraping, setScraping] = useState(false);
   const [uploadingSafe, setUploadingSafe] = useState(false);
   const [syncingSafe, setSyncingSafe] = useState(false);
@@ -199,6 +202,19 @@ export function FacebookView({
     }
   };
 
+  const isManualPending =
+    settings?.manual_reel_trigger === 'facebook' ||
+    settings?.manual_reel_trigger === 'both';
+
+  const handleManualPost = async () => {
+    setPostingNow(true);
+    try {
+      await onManualPostReel();
+    } finally {
+      setPostingNow(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <form
@@ -285,14 +301,30 @@ export function FacebookView({
           </p>
         </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-        >
-          <Save className="h-3.5 w-3.5" />
-          {saving ? 'Saving...' : 'Save Auto-Reels Settings'}
-        </button>
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto sm:py-2"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saving ? 'Saving...' : 'Save Auto-Reels Settings'}
+          </button>
+
+          <button
+            type="button"
+            disabled={postingNow || isManualPending}
+            onClick={() => void handleManualPost()}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-500/15 px-4 py-2.5 text-xs font-bold text-blue-300 hover:bg-blue-500/25 disabled:opacity-60 sm:w-auto sm:py-2"
+          >
+            {postingNow || isManualPending ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Share2 className="h-3.5 w-3.5" />
+            )}
+            {postingNow || isManualPending ? 'Posting Next Reel...' : 'Post Now (Next Photo)'}
+          </button>
+        </div>
       </form>
 
       <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">

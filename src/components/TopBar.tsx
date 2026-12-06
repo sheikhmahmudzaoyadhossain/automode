@@ -21,6 +21,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   links: 'Direct Links',
   telegram: 'Telegram Bot',
   facebook: 'Facebook Page',
+  instagram: 'Instagram',
   history: 'Log History',
   r2: 'R2 Storage',
   settings: 'Settings',

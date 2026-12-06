@@ -4,6 +4,7 @@ export type NavTab =
   | 'links'
   | 'telegram'
   | 'facebook'
+  | 'instagram'
   | 'history'
   | 'r2'
   | 'settings';
@@ -75,6 +76,12 @@ export interface AutomationSettings {
   fb_photo_auto_enabled?: boolean;
   fb_photo_interval_hours?: number;
   fb_photo_last_run_at?: string | null;
+  ig_reels_enabled?: boolean;
+  ig_reels_times?: string;
+  ig_reels_source?: 'safe_photos' | 'website_thumbs';
+  ig_profile_url?: string;
+  ig_session_verified?: boolean;
+  manual_reel_trigger?: string;
   updated_at: string;
 }
 
@@ -105,6 +112,20 @@ export interface FbReelHistoryItem {
   caption: string;
   first_comment_url: string;
   fb_reel_url: string | null;
+  status: 'queued' | 'published' | 'failed';
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface IgReelHistoryItem {
+  id: string;
+  source_key: string;
+  image_url: string;
+  hook_text: string;
+  caption: string;
+  first_comment_url: string;
+  ig_reel_url: string | null;
+  comment_posted?: boolean;
   status: 'queued' | 'published' | 'failed';
   error_message: string | null;
   created_at: string;

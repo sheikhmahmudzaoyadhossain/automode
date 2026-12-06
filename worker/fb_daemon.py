@@ -7,6 +7,7 @@ for pythonw.exe safety, logs to worker/fb_daemon.log, and never silently exits.
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -46,12 +47,35 @@ from fb_page_photo_scraper import add_log, collect_and_upload_fb_photos, sb_fetc
 POLL_INTERVAL_SECONDS = 5
 
 
+async def _run_worker_script(script_name: str, *args: str) -> None:
+    script_path = WORKER_DIR / script_name
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        str(script_path),
+        *args,
+        cwd=str(BASE_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    out, _ = await proc.communicate()
+    decoded = (out or b"").decode("utf-8", errors="replace").strip()
+    if decoded:
+        log.info("[%s] %s", script_name, decoded[-1200:])
+    if proc.returncode != 0:
+        raise RuntimeError(f"{script_name} exited with code {proc.returncode}")
+
+
 async def daemon_loop():
-    log.info("AutoMode FB Daemon started (pid=%s, cwd=%s)", os.getpid(), os.getcwd())
+    log.info("AutoMode FB/IG Daemon started (pid=%s, cwd=%s)", os.getpid(), os.getcwd())
     while True:
         try:
-            rows = sb_fetch("automation_settings?id=eq.1&select=fb_photo_scrape_url&limit=1") or []
-            target_url = (rows[0].get("fb_photo_scrape_url") or "").strip() if rows else ""
+            rows = sb_fetch(
+                "automation_settings?id=eq.1&select=fb_photo_scrape_url,manual_reel_trigger&limit=1"
+            ) or []
+            row = rows[0] if rows else {}
+            target_url = (row.get("fb_photo_scrape_url") or "").strip()
+            manual_trigger = (row.get("manual_reel_trigger") or "").strip().lower()
+
             if target_url:
                 log.info("Picked up scrape job: %s", target_url)
                 add_log("info", f"Picked up scrape job: {target_url}")
@@ -68,6 +92,23 @@ async def daemon_loop():
                         log.info("Cleared fb_photo_scrape_url queue.")
                     except Exception:
                         log.exception("Failed to clear fb_photo_scrape_url")
+
+            if manual_trigger in ("facebook", "instagram", "both"):
+                log.info("Picked up manual_reel_trigger=%s", manual_trigger)
+                try:
+                    if manual_trigger in ("facebook", "both"):
+                        await _run_worker_script("fb_reels_worker.py", "--force")
+                    if manual_trigger in ("instagram", "both"):
+                        await _run_worker_script("ig_reels_worker.py", "--force")
+                except Exception as reel_exc:
+                    log.exception("Manual reel trigger failed (%s)", manual_trigger)
+                    add_log("error", f"Manual reel post failed ({manual_trigger}): {reel_exc}")
+                finally:
+                    try:
+                        sb_fetch("automation_settings?id=eq.1", "PATCH", {"manual_reel_trigger": ""})
+                        log.info("Cleared manual_reel_trigger.")
+                    except Exception:
+                        log.exception("Failed to clear manual_reel_trigger")
         except Exception as poll_exc:
             log.warning("Poll error: %s", poll_exc)
 
