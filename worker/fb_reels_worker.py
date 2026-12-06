@@ -370,26 +370,29 @@ async def _pin_first_comment(page, target_url: str) -> bool:
         try:
             await comment_node.scroll_into_view_if_needed()
             await comment_node.hover()
-            await _human_delay(0.8, 1.4)
+            await asyncio.sleep(0.4)
         except Exception:
             pass
 
     search_root = comment_node or page
     more_selectors = [
-        'div[role="button"][aria-label*="Edit or delete this" i]',
-        'div[role="button"][aria-label*="Hide or delete" i]',
-        'div[role="button"][aria-label*="More options" i]',
-        'div[role="button"][aria-label*="Comment options" i]',
-        'div[role="button"][aria-label*="More" i]',
+        '[aria-label*="Edit or delete" i]',
+        '[aria-label*="Actions for this comment" i]',
+        '[aria-label*="More options" i]',
+        '[aria-label*="Comment options" i]',
+        '[aria-label*="More" i]',
     ]
-    more_btn = await _first_visible(search_root, more_selectors, timeout_ms=3500)
+    more_btn = await _first_visible(search_root, more_selectors, timeout_ms=3500, use_last=True)
     if not more_btn and comment_node:
         more_btn = await _first_visible(page, more_selectors, timeout_ms=3000, use_last=True)
     if not more_btn:
         add_log("SCHEDULER", "warn", "comment_pinned: skipped (comment '...' menu button not found).")
         return False
 
-    await more_btn.click()
+    try:
+        await more_btn.click(timeout=3000)
+    except Exception:
+        await more_btn.click(force=True, timeout=3000)
     await _human_delay(1.0, 1.8)
 
     pin_selectors = [

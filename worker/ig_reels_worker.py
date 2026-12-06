@@ -176,58 +176,78 @@ async def _attach_reel_file(context, page, mp4_path: str):
 
 
 async def _pin_ig_first_comment(page, comment_url: str) -> bool:
-    """Hover the newly posted IG comment, open its '...' options menu, and click Pin."""
+    """Wait for the new IG comment row, hover it, open its '...' options button, and click Pin."""
     try:
-        row_selectors = [
-            f'ul li:has-text("{comment_url}")',
-            f'div[role="button"]:has-text("{comment_url}")',
-            f'div:has-text("{comment_url}")',
-        ]
+        await asyncio.sleep(1.5)
+
         comment_row = None
-        for sel in row_selectors:
+        for sel in (
+            f'ul li:has-text("{comment_url}")',
+            f'div:has(> div):has-text("{comment_url}"):has(button, [role="button"])',
+        ):
             loc = page.locator(sel).last
-            if await _safe_visible(loc, timeout_ms=3000):
+            if await _safe_visible(loc, timeout_ms=2500):
                 comment_row = loc
                 break
+
+        if comment_row is None:
+            text_loc = page.get_by_text(comment_url).last
+            if await _safe_visible(text_loc, timeout_ms=2500):
+                for anc in (
+                    'xpath=ancestor::li[1]',
+                    'xpath=ancestor::div[.//button or .//*[@role="button"]][1]',
+                ):
+                    cand = text_loc.locator(anc).first
+                    if await _safe_visible(cand, timeout_ms=1500):
+                        comment_row = cand
+                        break
 
         if comment_row is not None:
             try:
                 await comment_row.scroll_into_view_if_needed()
                 await comment_row.hover()
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(0.4)
             except Exception:
                 pass
 
         search_root = comment_row if comment_row is not None else page
         more_clicked = False
         for m_sel in (
+            'button:has(svg[aria-label*="Comment options" i])',
+            'button:has(svg[aria-label*="More options" i])',
             'button[aria-label*="Comment options" i]',
-            'div[role="button"]:has(svg[aria-label*="Comment options" i])',
-            'svg[aria-label="Comment options"]',
-            'svg[aria-label="More options"]',
-            'button[aria-label*="More options" i]',
+            '[role="button"]:has(svg[aria-label*="Comment" i])',
+            '[role="button"]:has(svg[aria-label*="More" i])',
+            '[role="button"]:has(svg)',
         ):
-            m_loc = search_root.locator(m_sel).first
-            if await _safe_visible(m_loc, timeout_ms=2500):
-                await m_loc.click()
-                more_clicked = True
-                break
+            m_loc = search_root.locator(m_sel).last
+            if await _safe_count(m_loc) > 0:
+                try:
+                    await m_loc.click(timeout=2000)
+                    more_clicked = True
+                    break
+                except Exception:
+                    try:
+                        await m_loc.click(force=True, timeout=2000)
+                        more_clicked = True
+                        break
+                    except Exception:
+                        continue
 
         if not more_clicked and comment_row is not None:
-            more_clicked = await _click_first_visible(
-                page,
-                [
-                    'button[aria-label*="Comment options" i]',
-                    'svg[aria-label="Comment options"]',
-                ],
-                timeout_ms=2000,
-            )
+            trailing_btn = comment_row.locator('button, [role="button"]').last
+            if await _safe_count(trailing_btn) > 0:
+                try:
+                    await trailing_btn.click(force=True, timeout=2000)
+                    more_clicked = True
+                except Exception:
+                    pass
 
         if not more_clicked:
             add_log("SCHEDULER", "warn", "IG First Comment pin skipped: comment '...' options button not found.")
             return False
 
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(0.6)
         pin_clicked = await _click_first_visible(
             page,
             [
@@ -248,7 +268,7 @@ async def _pin_ig_first_comment(page, comment_url: str) -> bool:
             add_log("SCHEDULER", "warn", "IG First Comment pin skipped: 'Pin' option not found.")
             return False
 
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(0.6)
         # Confirm Pin dialog if shown
         await _click_first_visible(
             page,
@@ -258,7 +278,7 @@ async def _pin_ig_first_comment(page, comment_url: str) -> bool:
             ],
             timeout_ms=2000,
         )
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.8)
         add_log("SCHEDULER", "success", "IG First Comment pinned")
         return True
     except Exception as exc:
