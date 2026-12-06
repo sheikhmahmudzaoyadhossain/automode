@@ -63,6 +63,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       method: 'POST',
       headers: { Prefer: 'return=representation' },
       body: JSON.stringify({
+        history_id: fbHistoryId || igHistoryId || crypto.randomUUID(),
         source_key: sourceKey || fbHistoryId || igHistoryId || 'unknown',
         fb_history_id: fbHistoryId,
         ig_history_id: igHistoryId,

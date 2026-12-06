@@ -49,7 +49,7 @@ interface FacebookViewProps {
   onDeleteSafePhoto: (id: string) => Promise<void>;
   onSyncSafePhotos: () => Promise<void>;
   onTriggerPhotoScrape: (urls: string[]) => Promise<void>;
-  onManualPostReel: (platform: 'facebook' | 'instagram' | 'both') => Promise<void>;
+  onManualPostReel: (platform: 'facebook' | 'instagram' | 'both', sourceKey?: string) => Promise<void>;
   onDeleteUnifiedReel: (payload: DeleteUnifiedPayload) => Promise<void>;
 }
 
@@ -253,8 +253,7 @@ export function FacebookView({
   }, [history, igHistory]);
 
   const manualTrigger = (settings?.manual_reel_trigger || '').trim().toLowerCase();
-  const isIgPending = manualTrigger === 'instagram' || manualTrigger === 'both';
-  const isFbPending = manualTrigger === 'facebook' || manualTrigger === 'both';
+  const manualSourceKey = (settings?.manual_reel_source_key || '').trim();
 
   const handleSaveIg = async (e: FormEvent) => {
     e.preventDefault();
@@ -300,10 +299,10 @@ export function FacebookView({
     }
   };
 
-  const handleManualPost = async (platform: 'facebook' | 'instagram' | 'both') => {
+  const handleManualPost = async (platform: 'facebook' | 'instagram' | 'both', sourceKey?: string) => {
     setPostingTarget(platform);
     try {
-      await onManualPostReel(platform);
+      await onManualPostReel(platform, sourceKey);
     } finally {
       setPostingTarget(null);
     }
@@ -444,7 +443,7 @@ export function FacebookView({
           )}
           {postingTarget === 'both' || manualTrigger === 'both'
             ? 'Posting to IG + FB...'
-            : 'Post Now to Both (IG + FB)'}
+            : 'Post Now Both'}
         </button>
       </div>
 
@@ -656,22 +655,6 @@ export function FacebookView({
 
           <button
             type="button"
-            disabled={postingTarget !== null || isIgPending}
-            onClick={() => void handleManualPost('instagram')}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 px-4 py-2.5 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-500/25 disabled:opacity-60 sm:w-auto sm:py-2"
-          >
-            {postingTarget === 'instagram' || isIgPending ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-            {postingTarget === 'instagram' || isIgPending
-              ? 'Posting Next IG Reel...'
-              : 'Post Now (Next Photo)'}
-          </button>
-
-          <button
-            type="button"
             onClick={() =>
               void onSaveFbSettings({
                 auto_hashtags_enabled: !(settings?.auto_hashtags_enabled ?? true),
@@ -683,8 +666,7 @@ export function FacebookView({
                 : 'border-slate-700 bg-[#090d16] text-slate-400'
             }`}
           >
-            # Auto-Hashtags {settings?.auto_hashtags_enabled ?? true ? 'ON' : 'OFF'} (
-            {settings?.hashtag_count ?? 5})
+            # Auto-Hashtag ({settings?.hashtag_count ?? 5}) {settings?.auto_hashtags_enabled ?? true ? 'ON' : 'OFF'}
           </button>
         </div>
       </form>
@@ -786,18 +768,18 @@ export function FacebookView({
 
           <button
             type="button"
-            disabled={postingTarget !== null || isFbPending}
-            onClick={() => void handleManualPost('facebook')}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-500/15 px-4 py-2.5 text-xs font-bold text-blue-300 hover:bg-blue-500/25 disabled:opacity-60 sm:w-auto sm:py-2"
+            onClick={() =>
+              void onSaveFbSettings({
+                auto_hashtags_enabled: !(settings?.auto_hashtags_enabled ?? true),
+              })
+            }
+            className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition sm:w-auto ${
+              settings?.auto_hashtags_enabled ?? true
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-slate-700 bg-[#090d16] text-slate-400'
+            }`}
           >
-            {postingTarget === 'facebook' || isFbPending ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Share2 className="h-3.5 w-3.5" />
-            )}
-            {postingTarget === 'facebook' || isFbPending
-              ? 'Posting Next FB Reel...'
-              : 'Post Now (Next Photo)'}
+            # Auto-Hashtag ({settings?.hashtag_count ?? 5}) {settings?.auto_hashtags_enabled ?? true ? 'ON' : 'OFF'}
           </button>
         </div>
       </form>
@@ -923,9 +905,9 @@ export function FacebookView({
               <ImagePlus className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-white">Collect Photos from Facebook Page</h3>
+              <h3 className="text-sm font-bold text-white">Collect Photos from Social Media</h3>
               <p className="text-xs text-slate-400">
-                Collects unique photos from configured Facebook Pages and sends them to <strong>Gemini AI</strong> to clean &amp; generate 2 versions (<code className="text-slate-300">ভার্সন 1</code> &amp; <code className="text-slate-300">ভার্সন 2</code>) directly into <strong>Safe Photos Folder</strong>.
+                Collects unique photos from configured Facebook Pages &amp; Instagram Profiles and sends them to <strong>Gemini AI</strong> to clean &amp; generate 2 versions (<code className="text-slate-300">ভার্সন 1</code> &amp; <code className="text-slate-300">ভার্সন 2</code>) directly into <strong>Safe Photos Folder</strong>.
               </p>
             </div>
           </div>
@@ -976,7 +958,7 @@ export function FacebookView({
             required
             value={newSourceUrl}
             onChange={(e) => setNewSourceUrl(e.target.value)}
-            placeholder="Paste Facebook Page/Profile URL (e.g. https://www.facebook.com/SomePublicPage)"
+            placeholder="Paste Facebook Page/Profile or Instagram Profile/Reels URL"
             className="flex-1 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-cyan-500"
           />
           <button
@@ -1123,9 +1105,23 @@ export function FacebookView({
 
                       <div className="inline-flex items-center gap-1">
                         <span className="font-semibold text-fuchsia-300">IG:</span>
-                        <span className={`rounded-full border px-2 py-0.5 font-bold ${igBadge.classes}`}>
-                          {igBadge.label}
-                        </span>
+                        {!row.ig ? (
+                          <button
+                            type="button"
+                            disabled={postingTarget !== null || (manualTrigger === 'instagram' && manualSourceKey === row.source_key)}
+                            onClick={() => void handleManualPost('instagram', row.source_key)}
+                            title="Click to publish this reel to Instagram"
+                            className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/10 px-2 py-0.5 font-bold text-fuchsia-300 transition hover:bg-fuchsia-500/20 disabled:opacity-60"
+                          >
+                            {manualTrigger === 'instagram' && manualSourceKey === row.source_key
+                              ? 'POSTING IG...'
+                              : 'NOT POSTED'}
+                          </button>
+                        ) : (
+                          <span className={`rounded-full border px-2 py-0.5 font-bold ${igBadge.classes}`}>
+                            {igBadge.label}
+                          </span>
+                        )}
                         {row.ig?.ig_reel_url && (
                           <a
                             href={row.ig.ig_reel_url}
@@ -1259,11 +1255,25 @@ export function FacebookView({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-col items-start gap-1">
-                          <span
-                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${igBadge.classes}`}
-                          >
-                            {igBadge.label}
-                          </span>
+                          {!row.ig ? (
+                            <button
+                              type="button"
+                              disabled={postingTarget !== null || (manualTrigger === 'instagram' && manualSourceKey === row.source_key)}
+                              onClick={() => void handleManualPost('instagram', row.source_key)}
+                              title="Click to publish this reel to Instagram"
+                              className="inline-block rounded-full border border-fuchsia-500/40 bg-fuchsia-500/10 px-2.5 py-0.5 text-[10px] font-bold uppercase text-fuchsia-300 transition hover:bg-fuchsia-500/20 disabled:opacity-60"
+                            >
+                              {manualTrigger === 'instagram' && manualSourceKey === row.source_key
+                                ? 'POSTING IG...'
+                                : 'NOT POSTED'}
+                            </button>
+                          ) : (
+                            <span
+                              className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${igBadge.classes}`}
+                            >
+                              {igBadge.label}
+                            </span>
+                          )}
                           {row.ig?.ig_reel_url && (
                             <a
                               href={row.ig.ig_reel_url}

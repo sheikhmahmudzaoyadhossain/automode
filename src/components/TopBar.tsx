@@ -20,7 +20,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   uploader: 'Auto Uploader',
   links: 'Direct Links',
   telegram: 'Telegram Bot',
-  facebook: 'Facebook Page + Instagram',
+  facebook: 'Social Media',
   history: 'Log History',
   r2: 'R2 Storage',
   settings: 'Settings',

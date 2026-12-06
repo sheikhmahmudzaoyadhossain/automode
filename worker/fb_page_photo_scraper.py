@@ -201,8 +201,8 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
         page = context.pages[0] if context.pages else await context.new_page()
 
         # Stage 1 (Priority): Regular Feed Posts (clean photos without text overlays)
-        await page.goto(base_url, wait_until="domcontentloaded", timeout=45000)
-        await asyncio.sleep(4)
+        await page.goto(base_url, wait_until="domcontentloaded", timeout=35000)
+        await asyncio.sleep(2.2)
 
         if "login" in page.url.lower():
             await context.close()
@@ -300,6 +300,83 @@ async def scrape_facebook_page_photos(page_url: str, limit: int = 15) -> list[di
         if browser is not None:
             await browser.close()
     return collected
+
+
+async def scrape_instagram_photos(page_url: str, limit: int = 15) -> list[dict]:
+    """Scrape post/reel photos from an Instagram profile or reels URL using worker/.ig_profile/."""
+    from playwright.async_api import async_playwright
+
+    ig_profile_dir = Path(__file__).resolve().parent / ".ig_profile"
+    collected: list[dict] = []
+    seen_paths: set[str] = set()
+
+    async with async_playwright() as pw:
+        browser = None
+        if ig_profile_dir.exists():
+            context = await pw.chromium.launch_persistent_context(
+                user_data_dir=str(ig_profile_dir),
+                headless=True,
+                viewport={"width": 1280, "height": 900},
+                args=["--disable-blink-features=AutomationControlled"],
+                ignore_default_args=["--enable-automation"],
+            )
+        else:
+            browser = await pw.chromium.launch(headless=True)
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 900},
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            await page.goto(page_url, wait_until="domcontentloaded", timeout=35000)
+            await asyncio.sleep(2.5)
+
+            for _ in range(5):
+                imgs = await page.evaluate(
+                    """() => {
+                        const out = [];
+                        for (const img of document.querySelectorAll('main img, article img')) {
+                            const src = img.currentSrc || img.src || '';
+                            if (!src || !src.startsWith('http')) continue;
+                            const alt = (img.alt || '').toLowerCase();
+                            if (alt.includes('profile picture')) continue;
+                            const rect = img.getBoundingClientRect();
+                            if (rect.width < 120 || rect.height < 120) continue;
+                            out.push(src);
+                        }
+                        return out;
+                    }"""
+                )
+                for src in imgs:
+                    clean_path = src.split("?")[0]
+                    if clean_path in seen_paths:
+                        continue
+                    seen_paths.add(clean_path)
+                    collected.append({"url": src, "is_reel_thumb": "/reels" in page_url.lower()})
+                    if len(collected) >= limit:
+                        return collected
+
+                await page.evaluate("window.scrollBy(0, 1100)")
+                await asyncio.sleep(1.2)
+        finally:
+            try:
+                await context.close()
+            except Exception:
+                pass
+            if browser:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+    return collected
+
+
+async def scrape_social_media_photos(page_url: str, limit: int = 15) -> list[dict]:
+    if "instagram.com" in page_url.lower():
+        return await scrape_instagram_photos(page_url, limit=limit)
+    return await scrape_facebook_page_photos(page_url, limit=limit)
 
 
 async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:

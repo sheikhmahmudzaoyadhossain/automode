@@ -16,12 +16,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const body = (await context.request.json()) as {
       platform?: string;
+      source_key?: string;
     };
-    const rawPlatform = (body.platform || 'facebook').trim().toLowerCase();
+    const rawPlatform = (body.platform || 'both').trim().toLowerCase();
     const platform: TriggerPlatform =
-      rawPlatform === 'instagram' || rawPlatform === 'both'
+      rawPlatform === 'instagram' || rawPlatform === 'facebook' || rawPlatform === 'both'
         ? rawPlatform
-        : 'facebook';
+        : 'both';
+    const sourceKey = (body.source_key || '').trim();
 
     const settings = (await getSettings(context.env)) as unknown as {
       worker_heartbeat_at?: string | null;
@@ -32,10 +34,27 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       : 0;
     const workerOnline = Boolean(hbMs && Date.now() - hbMs < 90_000);
 
-    await sbFetch(context.env, 'automation_settings?id=eq.1', {
-      method: 'PATCH',
-      body: JSON.stringify({ manual_reel_trigger: platform }),
-    });
+    const patch: Record<string, string> = {
+      manual_reel_trigger: platform,
+    };
+    if (sourceKey) {
+      patch.manual_reel_source_key = sourceKey;
+    } else {
+      patch.manual_reel_source_key = '';
+    }
+
+    try {
+      await sbFetch(context.env, 'automation_settings?id=eq.1', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+    } catch {
+      // Fallback if manual_reel_source_key column hasn't been added yet
+      await sbFetch(context.env, 'automation_settings?id=eq.1', {
+        method: 'PATCH',
+        body: JSON.stringify({ manual_reel_trigger: platform }),
+      });
+    }
 
     const label =
       platform === 'both'
@@ -44,18 +63,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         ? 'Instagram'
         : 'Facebook';
 
+    const targetNote = sourceKey ? ` for ${sourceKey}` : ' (next photo pair)';
     await addLog(
       context.env,
       'SCHEDULER',
       workerOnline ? 'info' : 'warn',
       workerOnline
-        ? `Manual Reel Post queued for ${label} — active PC worker is online and picking up the next photo pair now.`
-        : `Manual Reel Post queued for ${label}, but PC worker heartbeat is offline (start worker/fb_daemon.py on your PC).`
+        ? `Manual Reel Post queued for ${label}${targetNote} — active PC worker is online and publishing now.`
+        : `Manual Reel Post queued for ${label}${targetNote}, but PC worker heartbeat is offline (start worker/fb_daemon.py).`
     );
 
     return jsonResponse({
       ok: true,
       platform,
+      sourceKey: sourceKey || null,
       queuedForWorker: true,
       workerOnline,
     });

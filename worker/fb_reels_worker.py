@@ -289,7 +289,7 @@ def pick_next_image(source_mode: str, posted_keys: set[str]) -> dict | None:
     return None
 
 
-async def _human_delay(min_s: float = 1.2, max_s: float = 2.4):
+async def _human_delay(min_s: float = 0.5, max_s: float = 1.0):
     await asyncio.sleep(random.uniform(min_s, max_s))
 
 

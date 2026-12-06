@@ -24,11 +24,67 @@ import { LogHistoryView } from './components/LogHistoryView';
 import { R2StorageView } from './components/R2StorageView';
 import { SettingsView } from './components/SettingsView';
 
+const TAB_HASHES: Record<NavTab, string> = {
+  scraper: '#scraper',
+  uploader: '#auto-uploader',
+  links: '#direct-links',
+  telegram: '#telegram-bot',
+  facebook: '#social-media',
+  history: '#log-history',
+  r2: '#r2-storage',
+  settings: '#settings',
+};
+
+const HASH_TO_TAB: Record<string, NavTab> = {
+  '#scraper': 'scraper',
+  '#auto-uploader': 'uploader',
+  '#direct-links': 'links',
+  '#telegram-bot': 'telegram',
+  '#social-media': 'facebook',
+  '#facebook': 'facebook',
+  '#log-history': 'history',
+  '#r2-storage': 'r2',
+  '#settings': 'settings',
+};
+
+function getInitialTab(): NavTab {
+  const hash = window.location.hash.toLowerCase();
+  if (HASH_TO_TAB[hash]) return HASH_TO_TAB[hash];
+  const saved = localStorage.getItem('automode_active_tab') as NavTab | null;
+  if (saved && TAB_HASHES[saved]) return saved;
+  return 'scraper';
+}
+
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('scraper');
+  const [activeTab, setActiveTabState] = useState<NavTab>(() => getInitialTab());
+
+  const setActiveTab = useCallback((tab: NavTab) => {
+    setActiveTabState(tab);
+    localStorage.setItem('automode_active_tab', tab);
+    const targetHash = TAB_HASHES[tab];
+    if (window.location.hash !== targetHash) {
+      window.history.pushState(null, '', targetHash);
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncFromHash = () => {
+      const next = HASH_TO_TAB[window.location.hash.toLowerCase()];
+      if (next) {
+        setActiveTabState(next);
+        localStorage.setItem('automode_active_tab', next);
+      }
+    };
+    window.addEventListener('hashchange', syncFromHash);
+    window.addEventListener('popstate', syncFromHash);
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash);
+      window.removeEventListener('popstate', syncFromHash);
+    };
+  }, []);
   const [sources, setSources] = useState<AutomationSource[]>([]);
   const [queue, setQueue] = useState<AutomationQueueItem[]>([]);
   const [settings, setSettings] = useState<AutomationSettings | null>(null);
@@ -436,7 +492,10 @@ export function App() {
     }
   };
 
-  const handleManualPostReel = async (platform: 'facebook' | 'instagram' | 'both') => {
+  const handleManualPostReel = async (
+    platform: 'facebook' | 'instagram' | 'both',
+    sourceKey?: string
+  ) => {
     if (!session?.access_token) return;
     const res = await fetch('/api/trigger-reel-post', {
       method: 'POST',
@@ -444,7 +503,7 @@ export function App() {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.access_token}`,
       },
-      body: JSON.stringify({ platform }),
+      body: JSON.stringify({ platform, source_key: sourceKey || '' }),
     });
     const data = (await res.json()) as { error?: string; workerOnline?: boolean };
     if (!res.ok) {

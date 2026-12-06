@@ -94,6 +94,7 @@ alter table public.automation_settings add column if not exists ig_reels_source 
 alter table public.automation_settings add column if not exists ig_profile_url text not null default 'https://www.instagram.com/';
 alter table public.automation_settings add column if not exists ig_session_verified boolean not null default false;
 alter table public.automation_settings add column if not exists manual_reel_trigger text not null default '';
+alter table public.automation_settings add column if not exists manual_reel_source_key text not null default '';
 alter table public.automation_settings add column if not exists ig_sync_name text not null default '';
 alter table public.automation_settings add column if not exists ig_sync_username text not null default '';
 alter table public.automation_settings add column if not exists ig_sync_dp_url text not null default '';
@@ -202,6 +203,7 @@ create table if not exists public.ig_reels_history (
 
 create table if not exists public.reel_delete_queue (
   id uuid primary key default gen_random_uuid(),
+  history_id uuid,
   source_key text not null,
   fb_history_id uuid,
   ig_history_id uuid,
@@ -212,6 +214,11 @@ create table if not exists public.reel_delete_queue (
   created_at timestamptz not null default now(),
   completed_at timestamptz
 );
+
+alter table public.reel_delete_queue add column if not exists history_id uuid;
+alter table public.reel_delete_queue add column if not exists fb_history_id uuid;
+alter table public.reel_delete_queue add column if not exists ig_history_id uuid;
+alter table public.reel_delete_queue alter column history_id drop not null;
 
 -- 7. short_links (Smart Safe-Bridge URL shortener)
 create table if not exists public.short_links (

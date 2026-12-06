@@ -88,6 +88,7 @@ export interface AutomationSettings {
   hashtag_count?: number;
   hashtag_seed_keywords?: string;
   manual_reel_trigger?: string;
+  manual_reel_source_key?: string;
   worker_heartbeat_at?: string | null;
   updated_at: string;
 }

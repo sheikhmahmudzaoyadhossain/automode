@@ -55,7 +55,7 @@ def upsert_ig_reel_history(payload: dict) -> None:
         sb_fetch("ig_reels_history?on_conflict=source_key", "POST", fallback, prefer=prefer)
 
 
-async def _human_delay(min_s: float = 1.0, max_s: float = 2.0):
+async def _human_delay(min_s: float = 0.5, max_s: float = 1.0):
     await asyncio.sleep(random.uniform(min_s, max_s))
 
 
@@ -89,7 +89,7 @@ async def publish_ig_reel_playwright(
         try:
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto("https://www.instagram.com/", wait_until="domcontentloaded")
-            await _human_delay(2.5, 4.0)
+            await _human_delay(1.5, 2.2)
 
             # Dismiss "Not Now" prompts if present
             await _click_first_visible(
@@ -214,8 +214,8 @@ async def publish_ig_reel_playwright(
 
             # Wait for share confirmation
             confirmed = False
-            for _ in range(36):
-                await asyncio.sleep(2.5)
+            for _ in range(50):
+                await asyncio.sleep(1.5)
                 for done_sel in (
                     'span:has-text("Your reel has been shared")',
                     'span:has-text("Your post has been shared")',
@@ -258,6 +258,70 @@ async def publish_ig_reel_playwright(
                 pass
 
 
+def _find_candidate_by_source_key(source_key: str) -> dict | None:
+    """Resolve a specific source_key (e.g. safe_pair:... or safe_photo:...) for targeted IG posting."""
+    from fb_reels_worker import (
+        SAFE_PHOTOS_DIR,
+        SAFE_PHOTOS_ROOT_DIR,
+        SITE_BASE_URL,
+        _parse_pair_info,
+        load_manifest,
+        sync_safe_photos,
+    )
+
+    try:
+        sync_safe_photos()
+    except Exception:
+        pass
+
+    exts = {".jpg", ".jpeg", ".png", ".webp"}
+    manifest = load_manifest()
+    all_files: list[Path] = []
+    for folder in (SAFE_PHOTOS_ROOT_DIR, SAFE_PHOTOS_DIR):
+        if folder.exists():
+            all_files.extend(
+                sorted(
+                    [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts],
+                    key=lambda p: p.name.lower(),
+                )
+            )
+
+    if source_key.startswith("safe_pair:"):
+        target_base = source_key[len("safe_pair:") :].strip().lower()
+        versions: dict[int, Path] = {}
+        for p in all_files:
+            info = _parse_pair_info(p)
+            if info and info[0] == target_base:
+                versions[info[1]] = p
+        if 1 in versions and 2 in versions:
+            p1, p2 = versions[1], versions[2]
+            dest_url = (manifest.get(p1.name) or manifest.get(p2.name) or {}).get("destination_url") or SITE_BASE_URL
+            return {
+                "source_key": source_key,
+                "local_image_path": str(p1),
+                "image_paths": [str(p1), str(p2)],
+                "cleanup_image": False,
+                "comment_url": dest_url,
+                "image_url": f"{p1.name} + {p2.name}",
+            }
+
+    if source_key.startswith("safe_photo:"):
+        target_name = source_key[len("safe_photo:") :].strip()
+        for p in all_files:
+            if p.name == target_name:
+                dest_url = (manifest.get(p.name) or {}).get("destination_url") or SITE_BASE_URL
+                return {
+                    "source_key": source_key,
+                    "local_image_path": str(p),
+                    "image_paths": [str(p)],
+                    "cleanup_image": False,
+                    "comment_url": dest_url,
+                    "image_url": p.name,
+                }
+
+    return None
+
+
 async def main():
     if "--login" in sys.argv:
         await ig_login_main()
@@ -265,8 +329,16 @@ async def main():
 
     force = "--force" in sys.argv
     dry_run = "--dry-run" in sys.argv
+    target_source_key = ""
+    if "--source-key" in sys.argv:
+        idx = sys.argv.index("--source-key")
+        if idx + 1 < len(sys.argv):
+            target_source_key = sys.argv[idx + 1].strip()
 
-    print(f"[IG_REELS] [1/5] Loading automation_settings (force={force}, dry_run={dry_run})...", flush=True)
+    print(
+        f"[IG_REELS] [1/5] Loading automation_settings (force={force}, dry_run={dry_run}, source_key={target_source_key or 'auto'})...",
+        flush=True,
+    )
     settings_rows = sb_fetch("automation_settings?id=eq.1&limit=1")
     if not settings_rows:
         raise RuntimeError("automation_settings (id=1) not found.")
@@ -280,11 +352,17 @@ async def main():
     posted_keys = {r["source_key"] for r in history_rows}
 
     source_mode = settings.get("ig_reels_source") or "safe_photos"
-    print(f"[IG_REELS] [2/5] Fetching next unposted photo (source={source_mode}, posted={len(posted_keys)})...", flush=True)
-    candidate = pick_next_image(source_mode, posted_keys)
-    if not candidate:
-        add_log("SCHEDULER", "info", f"IG Auto-Reels: no unposted SFW images found (source={source_mode}).")
-        return
+    if target_source_key:
+        candidate = _find_candidate_by_source_key(target_source_key)
+        if not candidate:
+            add_log("SCHEDULER", "error", f"IG Targeted Post: could not find local/synced photo for {target_source_key}.")
+            return
+    else:
+        print(f"[IG_REELS] [2/5] Fetching next unposted photo (source={source_mode}, posted={len(posted_keys)})...", flush=True)
+        candidate = pick_next_image(source_mode, posted_keys)
+        if not candidate:
+            add_log("SCHEDULER", "info", f"IG Auto-Reels: no unposted SFW images found (source={source_mode}).")
+            return
 
     tmp_mp4 = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp_mp4.close()

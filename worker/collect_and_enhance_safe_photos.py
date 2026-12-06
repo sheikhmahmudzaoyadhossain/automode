@@ -35,7 +35,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-from fb_page_photo_scraper import add_log, compute_dhash, sb_fetch, scrape_facebook_page_photos
+from fb_page_photo_scraper import add_log, compute_dhash, sb_fetch, scrape_social_media_photos
 from reel_maker import BASE_DIR
 from sync_safe_photos import SAFE_PHOTOS_ROOT, sync_safe_photos
 
@@ -610,7 +610,7 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 2, cli
 
             add_log("info", f"Collect & Send ({mode}): scanning {page_url}...")
             try:
-                candidates = await scrape_facebook_page_photos(page_url, limit=limit_per_page * 3)
+                candidates = await scrape_social_media_photos(page_url, limit=limit_per_page * 3)
             except Exception as exc:
                 add_log("warn", f"Failed to scrape {page_url}: {exc}")
                 continue
@@ -631,7 +631,7 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 2, cli
                         img_url,
                         headers={
                             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                            "Referer": "https://www.facebook.com/",
+                            "Referer": page_url,
                             "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
                         },
                     )

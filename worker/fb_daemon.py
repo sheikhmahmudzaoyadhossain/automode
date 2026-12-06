@@ -90,6 +90,7 @@ async def daemon_loop():
             row = rows[0] if rows else {}
             target_url = (row.get("fb_photo_scrape_url") or "").strip()
             manual_trigger = (row.get("manual_reel_trigger") or "").strip().lower()
+            manual_source_key = (row.get("manual_reel_source_key") or "").strip()
             ig_sync_requested = bool(row.get("ig_profile_sync_requested"))
 
             if target_url:
@@ -122,21 +123,31 @@ async def daemon_loop():
                         log.exception("Failed to clear ig_profile_sync_requested")
 
             if manual_trigger in ("facebook", "instagram", "both"):
-                log.info("Picked up manual_reel_trigger=%s", manual_trigger)
+                log.info("Picked up manual_reel_trigger=%s source_key=%s", manual_trigger, manual_source_key or "auto")
                 try:
                     if manual_trigger in ("facebook", "both"):
                         await _run_worker_script("fb_reels_worker.py", "--force")
                     if manual_trigger in ("instagram", "both"):
-                        await _run_worker_script("ig_reels_worker.py", "--force")
+                        if manual_source_key:
+                            await _run_worker_script("ig_reels_worker.py", "--force", "--source-key", manual_source_key)
+                        else:
+                            await _run_worker_script("ig_reels_worker.py", "--force")
                 except Exception as reel_exc:
                     log.exception("Manual reel trigger failed (%s)", manual_trigger)
                     add_log("error", f"Manual reel post failed ({manual_trigger}): {reel_exc}")
                 finally:
                     try:
-                        sb_fetch("automation_settings?id=eq.1", "PATCH", {"manual_reel_trigger": ""})
+                        sb_fetch(
+                            "automation_settings?id=eq.1",
+                            "PATCH",
+                            {"manual_reel_trigger": "", "manual_reel_source_key": ""},
+                        )
                         log.info("Cleared manual_reel_trigger.")
                     except Exception:
-                        log.exception("Failed to clear manual_reel_trigger")
+                        try:
+                            sb_fetch("automation_settings?id=eq.1", "PATCH", {"manual_reel_trigger": ""})
+                        except Exception:
+                            log.exception("Failed to clear manual_reel_trigger")
 
             try:
                 del_jobs = sb_fetch("reel_delete_queue?status=eq.pending&order=created_at.asc&limit=3") or []

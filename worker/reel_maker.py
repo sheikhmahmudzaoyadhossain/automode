@@ -355,8 +355,9 @@ def create_reel(
         cmd += [
             "-t", f"{total_dur:.2f}",
             "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
+            "-preset", "ultrafast",
+            "-crf", "23",
+            "-threads", "0",
             "-movflags", "+faststart",
             str(output_mp4),
         ]
