@@ -94,6 +94,10 @@ alter table public.automation_settings add column if not exists ig_reels_source 
 alter table public.automation_settings add column if not exists ig_profile_url text not null default 'https://www.instagram.com/';
 alter table public.automation_settings add column if not exists ig_session_verified boolean not null default false;
 alter table public.automation_settings add column if not exists manual_reel_trigger text not null default '';
+alter table public.automation_settings add column if not exists ig_sync_name text not null default '';
+alter table public.automation_settings add column if not exists ig_sync_username text not null default '';
+alter table public.automation_settings add column if not exists ig_sync_dp_url text not null default '';
+alter table public.automation_settings add column if not exists ig_profile_sync_requested boolean not null default false;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;

@@ -81,6 +81,10 @@ export interface AutomationSettings {
   ig_reels_source?: 'safe_photos' | 'website_thumbs';
   ig_profile_url?: string;
   ig_session_verified?: boolean;
+  ig_sync_name?: string;
+  ig_sync_username?: string;
+  ig_sync_dp_url?: string;
+  ig_profile_sync_requested?: boolean;
   manual_reel_trigger?: string;
   updated_at: string;
 }

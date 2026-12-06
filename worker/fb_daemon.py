@@ -70,11 +70,12 @@ async def daemon_loop():
     while True:
         try:
             rows = sb_fetch(
-                "automation_settings?id=eq.1&select=fb_photo_scrape_url,manual_reel_trigger&limit=1"
+                "automation_settings?id=eq.1&select=fb_photo_scrape_url,manual_reel_trigger,ig_profile_sync_requested&limit=1"
             ) or []
             row = rows[0] if rows else {}
             target_url = (row.get("fb_photo_scrape_url") or "").strip()
             manual_trigger = (row.get("manual_reel_trigger") or "").strip().lower()
+            ig_sync_requested = bool(row.get("ig_profile_sync_requested"))
 
             if target_url:
                 log.info("Picked up scrape job: %s", target_url)
@@ -92,6 +93,24 @@ async def daemon_loop():
                         log.info("Cleared fb_photo_scrape_url queue.")
                     except Exception:
                         log.exception("Failed to clear fb_photo_scrape_url")
+
+            if ig_sync_requested:
+                log.info("Picked up ig_profile_sync_requested=true")
+                try:
+                    await _run_worker_script("ig_session_init.py", "--sync-from-facebook")
+                except Exception as sync_exc:
+                    log.exception("IG profile sync failed")
+                    add_log("error", f"Instagram profile sync failed: {sync_exc}")
+                finally:
+                    try:
+                        sb_fetch(
+                            "automation_settings?id=eq.1",
+                            "PATCH",
+                            {"ig_profile_sync_requested": False},
+                        )
+                        log.info("Cleared ig_profile_sync_requested.")
+                    except Exception:
+                        log.exception("Failed to clear ig_profile_sync_requested")
 
             if manual_trigger in ("facebook", "instagram", "both"):
                 log.info("Picked up manual_reel_trigger=%s", manual_trigger)

@@ -679,6 +679,24 @@ export function App() {
               history={igReelsHistory}
               safePhotos={safePhotos}
               onSaveIgSettings={handleSaveSettings}
+              onSyncFromFacebook={async (overrides) => {
+                if (!session?.access_token) return;
+                const res = await fetch('/api/sync-ig-profile', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                  body: JSON.stringify(overrides),
+                });
+                const data = (await res.json()) as { error?: string };
+                if (!res.ok) {
+                  showToast(data.error || 'Failed to queue Instagram profile sync', 'error');
+                  return;
+                }
+                showToast('Instagram profile sync queued for active PC worker!', 'success');
+                await refreshAll();
+              }}
               onManualPostReel={() => handleManualPostReel('instagram')}
               onDeleteReelHistory={async (id) => {
                 const { error } = await supabase

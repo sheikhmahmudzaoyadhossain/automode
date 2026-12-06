@@ -22,6 +22,11 @@ interface InstagramViewProps {
   history: IgReelHistoryItem[];
   safePhotos: SafePhotoSyncItem[];
   onSaveIgSettings: (patch: Partial<AutomationSettings>) => Promise<void>;
+  onSyncFromFacebook: (overrides: {
+    ig_sync_name: string;
+    ig_sync_username: string;
+    ig_sync_dp_url: string;
+  }) => Promise<void>;
   onManualPostReel: () => Promise<void>;
   onDeleteReelHistory: (id: string) => Promise<void>;
 }
@@ -61,6 +66,7 @@ export function InstagramView({
   history,
   safePhotos,
   onSaveIgSettings,
+  onSyncFromFacebook,
   onManualPostReel,
   onDeleteReelHistory,
 }: InstagramViewProps) {
@@ -77,6 +83,10 @@ export function InstagramView({
   const [sessionVerified, setSessionVerified] = useState(
     settings?.ig_session_verified ?? false
   );
+  const [syncName, setSyncName] = useState(settings?.ig_sync_name || '');
+  const [syncUsername, setSyncUsername] = useState(settings?.ig_sync_username || '');
+  const [syncDpUrl, setSyncDpUrl] = useState(settings?.ig_sync_dp_url || '');
+  const [syncingProfile, setSyncingProfile] = useState(false);
   const [saving, setSaving] = useState(false);
   const [postingNow, setPostingNow] = useState(false);
   const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
@@ -108,6 +118,19 @@ export function InstagramView({
       await onManualPostReel();
     } finally {
       setPostingNow(false);
+    }
+  };
+
+  const handleSyncProfile = async () => {
+    setSyncingProfile(true);
+    try {
+      await onSyncFromFacebook({
+        ig_sync_name: syncName,
+        ig_sync_username: syncUsername,
+        ig_sync_dp_url: syncDpUrl,
+      });
+    } finally {
+      setSyncingProfile(false);
     }
   };
 
@@ -174,6 +197,67 @@ export function InstagramView({
               />
               Mark Session Verified
             </label>
+          </div>
+        </div>
+
+        {/* Sync From Facebook (Name, Username & DP) */}
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-[#090d16] p-3.5">
+          <div>
+            <div className="text-xs font-bold text-white">
+              Sync Profile From Facebook Page (Name, Username &amp; DP)
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Leaves fields blank to auto-detect from{' '}
+              <code className="text-slate-300">
+                {settings?.fb_page_url || 'https://www.facebook.com/dekhbinaki'}
+              </code>
+              , or enter overrides below.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <input
+              type="text"
+              value={syncName}
+              onChange={(e) => setSyncName(e.target.value)}
+              placeholder="Override Name (optional)"
+              className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+            />
+            <input
+              type="text"
+              value={syncUsername}
+              onChange={(e) => setSyncUsername(e.target.value)}
+              placeholder="Override Username (optional)"
+              className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+            />
+            <input
+              type="url"
+              value={syncDpUrl}
+              onChange={(e) => setSyncDpUrl(e.target.value)}
+              placeholder="Override DP Image URL (optional)"
+              className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+            />
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <button
+              type="button"
+              disabled={syncingProfile || Boolean(settings?.ig_profile_sync_requested)}
+              onClick={() => void handleSyncProfile()}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 px-4 py-2 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-500/25 disabled:opacity-60 sm:w-auto"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  syncingProfile || settings?.ig_profile_sync_requested ? 'animate-spin' : ''
+                }`}
+              />
+              {syncingProfile || settings?.ig_profile_sync_requested
+                ? 'Syncing IG Profile...'
+                : 'Sync From Facebook (Name, Username & DP)'}
+            </button>
+            <code className="text-[10px] text-slate-500">
+              CLI: python worker/ig_session_init.py --sync-from-facebook
+            </code>
           </div>
         </div>
       </div>
