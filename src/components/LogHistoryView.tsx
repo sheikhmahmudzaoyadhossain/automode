@@ -76,9 +76,9 @@ export function LogHistoryView({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:p-5">
         <div className="flex items-center gap-3">
-          <History className="h-4 w-4 text-emerald-400" />
+          <History className="h-4 w-4 shrink-0 text-emerald-400" />
           <div>
             <h2 className="text-sm font-bold text-white">Scan &amp; Activity Log History</h2>
             <p className="mt-0.5 text-xs text-slate-400">
@@ -87,8 +87,8 @@ export function LogHistoryView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-xl border border-slate-800 bg-[#090d16] p-1 text-xs">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="flex flex-wrap rounded-xl border border-slate-800 bg-[#090d16] p-1 text-xs">
             {(
               [
                 { id: 'scans', label: 'Scans Only' },
@@ -100,7 +100,7 @@ export function LogHistoryView({
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                className={`rounded-lg px-2.5 py-1.5 font-semibold transition sm:py-1 ${
                   filter === tab.id
                     ? 'bg-slate-800 text-white'
                     : 'text-slate-400 hover:text-slate-200'
@@ -114,7 +114,7 @@ export function LogHistoryView({
           <button
             type="button"
             onClick={onClearHistory}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 sm:w-auto sm:py-1.5"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Clear History
@@ -123,7 +123,73 @@ export function LogHistoryView({
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
-        <div className="overflow-x-auto">
+        {/* Mobile Stacked Log Cards */}
+        <div className="divide-y divide-slate-800/60 md:hidden">
+          {filtered.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-slate-500">
+              No matching log entries found.
+            </div>
+          ) : (
+            filtered.map((log) => {
+              const { trigger, sourceLabel, newCount, dupCount } = parseScanEntry(
+                log,
+                scanIntervalMinutes
+              );
+              const resultLabel =
+                newCount === null
+                  ? log.stage
+                  : newCount === 0
+                  ? '0 Content'
+                  : newCount === 1
+                  ? '1 Content'
+                  : `${newCount} Contents`;
+
+              const resultClasses =
+                log.level === 'error'
+                  ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
+                  : newCount !== null && newCount > 0
+                  ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 bg-slate-800 text-slate-300';
+
+              return (
+                <div key={log.id} className="space-y-2 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {formatTimestamp(log.created_at)}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${resultClasses}`}
+                      >
+                        {resultLabel}
+                      </span>
+                      <span
+                        className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                          trigger.startsWith('Auto')
+                            ? 'bg-sky-500/15 text-sky-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {trigger}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-200 break-words">
+                    <span>{sourceLabel}</span>
+                    {dupCount !== null && dupCount > 0 && (
+                      <span className="text-[11px] text-slate-500">({dupCount} skipped)</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-400 break-words">
+                    {log.message}
+                  </p>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800/80 bg-[#0b1120] text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               <tr>

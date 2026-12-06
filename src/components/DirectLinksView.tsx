@@ -49,7 +49,7 @@ export function DirectLinksView({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:p-5">
         <div className="flex flex-wrap items-center gap-3">
           <div>
             <h2 className="text-sm font-bold text-white">
@@ -65,12 +65,12 @@ export function DirectLinksView({
             onToggle={onToggleAutoLink}
           />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <button
             type="button"
             disabled={uploaded.length === 0}
             onClick={exportShareable}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50 sm:flex-none"
           >
             <Download className="h-3.5 w-3.5 text-emerald-400" />
             Export shareable_links.txt
@@ -79,7 +79,7 @@ export function DirectLinksView({
             type="button"
             disabled={uploaded.length === 0}
             onClick={exportLinksOnly}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:flex-none"
           >
             <Download className="h-3.5 w-3.5" />
             Export links_only.txt
@@ -96,15 +96,15 @@ export function DirectLinksView({
           uploaded.map((item) => (
             <div
               key={item.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+              className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
             >
               <div className="flex min-w-0 items-center gap-3">
                 <img
                   src={item.thumbnail_url}
                   alt={item.title}
-                  className="h-10 w-16 shrink-0 rounded-lg border border-slate-800 object-cover"
+                  className="h-12 w-20 shrink-0 rounded-lg border border-slate-800 object-cover sm:h-10 sm:w-16"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-semibold text-white">{item.title}</div>
                   <div className="truncate font-mono text-[11px] text-emerald-400">
                     {item.destination_url}
@@ -112,7 +112,7 @@ export function DirectLinksView({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {item.link_status !== 'ready' ? (
                   <button
                     type="button"

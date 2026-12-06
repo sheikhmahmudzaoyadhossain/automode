@@ -131,9 +131,9 @@ export function DashboardView({
     <div className="space-y-6">
       {mode === 'scraper' ? (
         /* Scrape Website Section (ONLY source websites) */
-        <section className="rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
+        <section className="rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-5">
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
               <h2 className="text-sm font-bold text-white">Scrape Website</h2>
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
                 <CheckCircle2 className="h-3 w-3" />
@@ -145,11 +145,11 @@ export function DashboardView({
                 onToggle={() => onToggleStageAuto('auto_scrape')}
               />
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
               <button
                 type="button"
                 onClick={() => onRunStage('scrape')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25 sm:flex-none sm:py-1.5"
               >
                 <Globe className="h-3.5 w-3.5" />
                 Scan Now
@@ -157,7 +157,7 @@ export function DashboardView({
               <button
                 type="button"
                 onClick={() => setShowAddModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-slate-700 transition hover:bg-slate-700"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-white ring-1 ring-slate-700 transition hover:bg-slate-700 sm:flex-none sm:py-1.5"
               >
                 <Plus className="h-3.5 w-3.5 text-emerald-400" />
                 Add Website
@@ -165,7 +165,7 @@ export function DashboardView({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap">
             {sources.length === 0 ? (
               <div className="text-xs text-slate-500">
                 No source websites saved yet. Click &ldquo;+ Add Website&rdquo; to add one.
@@ -174,41 +174,50 @@ export function DashboardView({
               sources.map((src) => (
                 <div
                   key={src.id}
-                  className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-xs"
+                  className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2.5 text-xs sm:justify-start sm:py-2"
                 >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      src.status === 'error'
-                        ? 'bg-rose-400'
-                        : src.auto_scan
-                        ? 'bg-emerald-400'
-                        : 'bg-slate-500'
-                    }`}
-                  />
-                  <Globe className="h-3.5 w-3.5 text-slate-400" />
-                  <span className="font-semibold text-slate-200">{src.name}</span>
-                  <span className="hidden max-w-[200px] truncate text-slate-500 sm:inline">
-                    {src.url}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onToggleSourceScan(src)}
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                      src.auto_scan
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-slate-800 text-slate-400'
-                    }`}
-                  >
-                    {src.auto_scan ? 'AUTO' : 'PAUSED'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteSource(src.id)}
-                    title="Remove website"
-                    className="text-slate-500 transition hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        src.status === 'error'
+                          ? 'bg-rose-400'
+                          : src.auto_scan
+                          ? 'bg-emerald-400'
+                          : 'bg-slate-500'
+                      }`}
+                    />
+                    <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-slate-200">{src.name}</div>
+                      <div className="truncate text-[11px] text-slate-500 sm:hidden">
+                        {src.url}
+                      </div>
+                    </div>
+                    <span className="hidden max-w-[200px] truncate text-slate-500 sm:inline">
+                      {src.url}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onToggleSourceScan(src)}
+                      className={`rounded-md px-2 py-1 text-[10px] font-bold sm:px-1.5 sm:py-0.5 ${
+                        src.auto_scan
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {src.auto_scan ? 'AUTO' : 'PAUSED'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSource(src.id)}
+                      title="Remove website"
+                      className="p-1 text-slate-500 transition hover:text-rose-400 sm:p-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -216,10 +225,10 @@ export function DashboardView({
         </section>
       ) : (
         /* Auto Uploader Header (NO source websites list; clean destination pill + stage toggle) */
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-5">
-          <div className="flex flex-wrap items-center gap-3">
+        <section className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:p-5">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <h2 className="text-sm font-bold text-white">Auto Uploader</h2>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+            <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
               Target: {getHostLabel(settings?.dest_site_url)}
             </span>
             <button
@@ -240,7 +249,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onRunStage('upload')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-300 transition hover:bg-violet-500/25"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-300 transition hover:bg-violet-500/25 sm:w-auto sm:py-1.5"
             >
               <UploadCloud className="h-3.5 w-3.5" />
               Upload Pending ({pendingUploadCount})
@@ -250,7 +259,7 @@ export function DashboardView({
       )}
 
       {/* 4 Connected Pipeline Status Cards */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
         <div className="relative rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-400">1. Scrape</span>
@@ -299,12 +308,125 @@ export function DashboardView({
 
       {/* Video Queue Table (STATIC THUMBNAILS ONLY — NO PLAY OVERLAYS) */}
       <section className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
           <h2 className="text-sm font-bold text-white">Video Queue ({queue.length})</h2>
           <span className="text-[11px] text-slate-500">Static thumbnails only</span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Stacked Cards */}
+        <div className="divide-y divide-slate-800/60 md:hidden">
+          {queue.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-slate-500">
+              Queue is empty. Only brand-new future posts will appear here.
+            </div>
+          ) : (
+            queue.map((item) => {
+              const badge = getOverallStatus(item, settings);
+              const busy = busyItemId === item.id;
+              return (
+                <div key={item.id} className="space-y-3 p-4">
+                  <div className="flex items-start gap-3">
+                    <img
+                      src={item.thumbnail_url}
+                      alt={item.title}
+                      loading="lazy"
+                      className="h-14 w-24 shrink-0 rounded-lg border border-slate-800 object-cover"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="line-clamp-2 text-xs font-semibold text-slate-100">
+                        {item.title}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.classes}`}
+                        >
+                          {badge.label}
+                        </span>
+                        <span
+                          className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            item.telegram_status === 'posted'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : item.telegram_status === 'failed'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          TG: {item.telegram_status}
+                          {item.telegram_message_id ? ` #${item.telegram_message_id}` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 rounded-xl border border-slate-800/70 bg-[#090d16] p-2.5 text-[11px]">
+                    <a
+                      href={item.source_post_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1 truncate text-slate-400 hover:text-slate-200"
+                    >
+                      <span className="shrink-0 text-slate-500">Src:</span>
+                      <span className="truncate">{item.source_post_url}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                    </a>
+                    {item.destination_url ? (
+                      <a
+                        href={item.destination_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1 truncate font-mono text-emerald-400 hover:underline"
+                      >
+                        <span className="shrink-0 font-sans text-slate-500">Dest:</span>
+                        <span className="truncate">{item.destination_url}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    ) : (
+                      <div className="text-slate-600">Dest: Not uploaded</div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.upload_status !== 'uploaded' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onManualUpload(item.id)}
+                          className="rounded-lg border border-violet-500/30 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-300 hover:bg-violet-500/25 disabled:opacity-50"
+                        >
+                          Approve / Upload
+                        </button>
+                      )}
+                      {item.upload_status === 'uploaded' &&
+                        item.telegram_status !== 'posted' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onManualTelegram(item.id)}
+                            className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                          >
+                            Post TG
+                          </button>
+                        )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onDeleteQueueItem(item.id)}
+                      title="Delete queue row"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 text-xs text-slate-400 hover:border-rose-500/30 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800/80 bg-[#0b1120] text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               <tr>

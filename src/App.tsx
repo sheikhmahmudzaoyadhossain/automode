@@ -11,7 +11,7 @@ import type {
   SafePhotoSyncItem,
 } from './types/automation';
 import { LoginScreen } from './components/LoginScreen';
-import { Sidebar } from './components/Sidebar';
+import { MobileBottomNav, Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { LiveTasksPanel } from './components/LiveTasksPanel';
 import { DashboardView } from './components/DashboardView';
@@ -35,6 +35,7 @@ export function App() {
   const [safePhotos, setSafePhotos] = useState<SafePhotoSyncItem[]>([]);
 
   const [running, setRunning] = useState(false);
+  const [mobileLiveOpen, setMobileLiveOpen] = useState(false);
   const autoUploadCooldownRef = useRef<number>(0);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [toast, setToast] = useState<{
@@ -452,7 +453,7 @@ export function App() {
   const siteLogoUrl = settings?.site_logo_url || '';
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#090d16] text-slate-100">
+    <div className="flex h-[100dvh] overflow-hidden bg-[#090d16] text-slate-100">
       <Sidebar
         activeTab={activeTab}
         onSelect={setActiveTab}
@@ -478,9 +479,10 @@ export function App() {
           onAutoScanTrigger={() => {
             if (!running) void handleRunStage('all');
           }}
+          onOpenLiveTasks={() => setMobileLiveOpen(true)}
         />
 
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 pb-24 sm:p-6 md:pb-6">
           {(activeTab === 'scraper' || activeTab === 'uploader') && (
             <DashboardView
               mode={activeTab}
@@ -672,11 +674,22 @@ export function App() {
         </main>
       </div>
 
-      <LiveTasksPanel logs={logs} onClearLogs={handleClearLogs} />
+      <LiveTasksPanel
+        logs={logs}
+        onClearLogs={handleClearLogs}
+        mobileOpen={mobileLiveOpen}
+        onCloseMobile={() => setMobileLiveOpen(false)}
+      />
+
+      <MobileBottomNav
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+        queueCount={pendingCount}
+      />
 
       {toast && (
         <div
-          className={`fixed right-6 bottom-6 z-50 rounded-xl border bg-[#0f1623] px-4 py-2.5 text-xs font-semibold shadow-2xl ${
+          className={`fixed right-4 bottom-20 z-50 max-w-[calc(100vw-2rem)] rounded-xl border bg-[#0f1623] px-4 py-2.5 text-xs font-semibold shadow-2xl md:right-6 md:bottom-6 ${
             toast.variant === 'error'
               ? 'border-rose-500/40 text-rose-300'
               : toast.variant === 'info'

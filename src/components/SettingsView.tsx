@@ -146,7 +146,7 @@ export function SettingsView({
       {/* Branding Card */}
       <form
         onSubmit={handleSaveBranding}
-        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
       >
         <h2 className="text-sm font-bold text-white">Branding</h2>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -200,7 +200,7 @@ export function SettingsView({
         <button
           type="submit"
           disabled={savingBranding}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto sm:py-2"
         >
           <Save className="h-3.5 w-3.5" />
           {savingBranding ? 'Saving...' : 'Save Branding'}
@@ -210,7 +210,7 @@ export function SettingsView({
       {/* Destination Website & Supabase Connection Card */}
       <form
         onSubmit={handleSaveDestination}
-        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -311,7 +311,7 @@ export function SettingsView({
       {/* Stage & Master Automation Controls */}
       <form
         onSubmit={handleSaveAutomation}
-        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
       >
         <h2 className="text-sm font-bold text-white">Automation Controls</h2>
 
@@ -363,7 +363,7 @@ export function SettingsView({
           ))}
         </div>
 
-        <div className="max-w-xs">
+        <div className="w-full sm:max-w-xs">
           <label className="mb-1 block text-xs font-medium text-slate-300">
             Scan Interval (minutes)
           </label>
@@ -379,7 +379,7 @@ export function SettingsView({
         <button
           type="submit"
           disabled={savingAuto}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto sm:py-2"
         >
           <Save className="h-3.5 w-3.5" />
           {savingAuto ? 'Saving...' : 'Save Settings'}
@@ -387,15 +387,15 @@ export function SettingsView({
       </form>
 
       {/* Account Sign Out */}
-      <div className="flex items-center justify-between rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6">
-        <div>
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+        <div className="min-w-0">
           <div className="text-xs font-semibold text-white">Signed in as</div>
-          <div className="text-xs text-slate-400">{userEmail}</div>
+          <div className="truncate text-xs text-slate-400">{userEmail}</div>
         </div>
         <button
           type="button"
           onClick={onLogout}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/25"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-xs font-bold text-rose-300 hover:bg-rose-500/25 sm:w-auto sm:py-2"
         >
           <LogOut className="h-3.5 w-3.5" />
           Sign Out

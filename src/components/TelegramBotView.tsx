@@ -56,9 +56,9 @@ export function TelegramBotView({
     <div className="space-y-6">
       <form
         onSubmit={handleSave}
-        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+        className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <h2 className="text-sm font-bold text-white">Telegram Bot Configuration</h2>
@@ -76,7 +76,7 @@ export function TelegramBotView({
             type="button"
             disabled={testing}
             onClick={handleTest}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 sm:w-auto"
           >
             <Send className="h-3.5 w-3.5" />
             {testing ? 'Sending Test...' : 'Send Spoiler Test Post'}
@@ -112,7 +112,7 @@ export function TelegramBotView({
           </div>
         </div>
 
-        <div className="max-w-xs">
+        <div className="w-full sm:max-w-xs">
           <label className="mb-1 block text-xs font-medium text-slate-300">
             Anti-Flood Delay (seconds)
           </label>
@@ -129,7 +129,7 @@ export function TelegramBotView({
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto sm:py-2"
         >
           <Save className="h-3.5 w-3.5" />
           {saving ? 'Saving...' : 'Save Telegram Config'}
@@ -145,14 +145,17 @@ export function TelegramBotView({
           </div>
           <div className="divide-y divide-slate-800/60">
             {waitingApproval.map((item) => (
-              <div key={item.id} className="flex items-center justify-between gap-3 px-5 py-3">
+              <div
+                key={item.id}
+                className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+              >
                 <div className="flex min-w-0 items-center gap-3">
                   <img
                     src={item.thumbnail_url}
                     alt={item.title}
-                    className="h-10 w-16 shrink-0 rounded-lg border border-slate-800 object-cover"
+                    className="h-12 w-20 shrink-0 rounded-lg border border-slate-800 object-cover sm:h-10 sm:w-16"
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-semibold text-white">{item.title}</div>
                     <div className="truncate font-mono text-[11px] text-emerald-400">
                       {item.destination_url}
@@ -162,7 +165,7 @@ export function TelegramBotView({
                 <button
                   type="button"
                   onClick={() => onPostNow(item.id)}
-                  className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+                  className="w-full shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 sm:w-auto sm:py-1.5"
                 >
                   Approve &amp; Post
                 </button>
@@ -185,21 +188,24 @@ export function TelegramBotView({
             </div>
           ) : (
             postedHistory.map((item) => (
-              <div key={item.id} className="flex items-center justify-between gap-3 px-5 py-3">
+              <div
+                key={item.id}
+                className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+              >
                 <div className="flex min-w-0 items-center gap-3">
                   <img
                     src={item.thumbnail_url}
                     alt={item.title}
-                    className="h-10 w-16 shrink-0 rounded-lg border border-slate-800 object-cover"
+                    className="h-12 w-20 shrink-0 rounded-lg border border-slate-800 object-cover sm:h-10 sm:w-16"
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-semibold text-white">{item.title}</div>
                     <div className="truncate font-mono text-[11px] text-emerald-400">
                       {item.destination_url}
                     </div>
                   </div>
                 </div>
-                <span className="shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                <span className="self-start shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300 sm:self-auto">
                   msg #{item.telegram_message_id || 'OK'}
                 </span>
               </div>

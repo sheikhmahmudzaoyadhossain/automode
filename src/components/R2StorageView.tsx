@@ -115,7 +115,7 @@ export function R2StorageView({
     <div className="space-y-6">
       <form
         onSubmit={handleSave}
-        className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+        className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -254,11 +254,11 @@ export function R2StorageView({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        <div className="flex flex-col gap-2.5 pt-1 sm:flex-row sm:flex-wrap sm:items-center">
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto sm:py-2"
           >
             <Save className="h-3.5 w-3.5" />
             {saving ? 'Saving...' : 'Save Configuration'}
@@ -268,7 +268,7 @@ export function R2StorageView({
             type="button"
             disabled={testing}
             onClick={handleTest}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50 sm:w-auto sm:py-2"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${testing ? 'animate-spin' : ''}`} />
             {testing ? 'Testing...' : 'Test R2 Connection'}
@@ -278,7 +278,7 @@ export function R2StorageView({
             type="button"
             disabled={migrating}
             onClick={handleMigrate}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 sm:w-auto sm:py-2"
           >
             <ArrowRightLeft className="h-3.5 w-3.5" />
             {migrating ? 'Migrating...' : 'Migrate Existing Media to R2'}

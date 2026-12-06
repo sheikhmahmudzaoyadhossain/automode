@@ -203,7 +203,7 @@ export function FacebookView({
     <div className="space-y-6">
       <form
         onSubmit={handleSave}
-        className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6"
+        className="space-y-5 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -295,7 +295,7 @@ export function FacebookView({
         </button>
       </form>
 
-      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6">
+      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
@@ -311,12 +311,12 @@ export function FacebookView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <button
               type="button"
               disabled={syncingSafe}
               onClick={() => void handleSafeSync()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#090d16] px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-60"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-[#090d16] px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-60 sm:flex-none"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingSafe ? 'animate-spin text-emerald-400' : ''}`} />
               {syncingSafe ? 'Syncing...' : 'Sync'}
@@ -326,7 +326,7 @@ export function FacebookView({
               type="button"
               disabled={uploadingSafe}
               onClick={() => safeFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60 sm:flex-none"
             >
               {uploadingSafe ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -407,7 +407,7 @@ export function FacebookView({
         )}
       </div>
 
-      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-6">
+      <div className="space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
@@ -517,7 +517,7 @@ export function FacebookView({
             type="button"
             onClick={() => void handleCollectSubmit()}
             disabled={savedSources.length === 0 || scraping || Boolean(settings?.fb_photo_scrape_url?.trim())}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60 sm:w-auto sm:py-2"
           >
             {scraping || settings?.fb_photo_scrape_url?.trim() ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -538,7 +538,7 @@ export function FacebookView({
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
             <Film className="h-4 w-4 text-blue-400" />
             <h3 className="text-sm font-bold text-white">
@@ -547,7 +547,94 @@ export function FacebookView({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Stacked Cards */}
+        <div className="divide-y divide-slate-800/60 md:hidden">
+          {history.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-slate-500">
+              No Reels published yet. Drop SFW images into <code className="text-slate-300">safe_photos/</code> and run <code className="text-slate-300">worker/fb_reels_worker.py</code>.
+            </div>
+          ) : (
+            history.map((item) => {
+              const thumbUrl = !brokenThumbs[item.id]
+                ? resolveHistoryThumbnail(item.image_url, item.source_key, safePhotos)
+                : null;
+              const isFailed = item.status?.toLowerCase() === 'failed';
+              return (
+                <div key={item.id} className="flex items-start gap-3 p-4">
+                  <div className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-800 bg-[#090d16]">
+                    {thumbUrl ? (
+                      <img
+                        src={thumbUrl}
+                        alt={item.hook_text || 'Reel source'}
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenThumbs((prev) => ({ ...prev, [item.id]: true }))
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Film className="h-4 w-4 text-slate-500" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="line-clamp-2 text-xs font-medium text-slate-100">
+                        {item.hook_text || 'Untitled Reel'}
+                      </p>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          item.status?.toLowerCase() === 'published'
+                            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                            : isFailed
+                            ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
+                            : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                    </div>
+                    {item.first_comment_url && (
+                      <div className="truncate font-mono text-[11px] text-emerald-400">
+                        {item.first_comment_url}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <span className="font-mono text-[10px] text-slate-500">
+                        {new Date(item.created_at).toLocaleString()}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {item.fb_reel_url && (
+                          <a
+                            href={item.fb_reel_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:underline"
+                          >
+                            View <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        {isFailed && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteHistory(item.id)}
+                            disabled={deletingHistoryId === item.id}
+                            title="Delete failed Reel record"
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            {deletingHistoryId === item.id ? '...' : 'Delete'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800/80 bg-[#0b1120] text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
               <tr>

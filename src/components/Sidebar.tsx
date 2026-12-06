@@ -49,7 +49,7 @@ export function Sidebar({
       ? `${scanIntervalMinutes}-min (${scanIntervalMinutes / 60}h)`
       : `${scanIntervalMinutes}-min`;
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800/80 bg-[#0b1120]">
+    <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-800/80 bg-[#0b1120] md:flex">
       <div className="flex h-16 items-center gap-3 border-b border-slate-800/80 px-5">
         {siteLogoUrl ? (
           <img
@@ -112,5 +112,48 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+interface MobileBottomNavProps {
+  activeTab: NavTab;
+  onSelect: (tab: NavTab) => void;
+  queueCount: number;
+}
+
+export function MobileBottomNav({ activeTab, onSelect, queueCount }: MobileBottomNavProps) {
+  return (
+    <nav
+      aria-label="Mobile navigation"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-[#0b1120]/95 backdrop-blur-md md:hidden"
+      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
+      <div className="no-scrollbar flex items-stretch gap-1 overflow-x-auto px-1.5 py-1.5">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelect(item.id)}
+              className={`relative flex min-h-[48px] min-w-[70px] shrink-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-1 text-[10px] font-semibold whitespace-nowrap transition ${
+                active
+                  ? 'bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30'
+                  : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{item.label}</span>
+              {item.id === 'uploader' && queueCount > 0 && (
+                <span className="absolute top-1 right-1.5 rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[9px] font-bold text-amber-300 ring-1 ring-amber-500/40">
+                  {queueCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }
