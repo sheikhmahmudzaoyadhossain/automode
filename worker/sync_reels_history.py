@@ -1,7 +1,8 @@
 """
 Syncs `fb_reels_history` and `ig_reels_history` against live Facebook & Instagram Reels.
-Checks each published reel URL (plus the Page/Profile reels tab) using persistent sessions,
-backfills unlinked live IG reels into `ig_reels_history`, and marks missing/deleted reels clearly.
+Normalizes Facebook (/reel/<id>, watch/?v=<id>, /videos/<id>) and Instagram (/reel/<code>, /p/<code>)
+URLs via canonical IDs, scrolls to collect recent reels, backfills unrecorded live IG reels,
+and updates `PUBLISHED` vs `MISSING` status accurately.
 """
 import asyncio
 import re
@@ -24,7 +25,18 @@ from fb_reels_worker import add_log, sb_fetch
 from ig_session_init import launch_ig_context
 
 FB_SESSION_DIR = BASE_DIR / "fb_session"
-_REEL_ID_RE = re.compile(r"/reel/(\d+)")
+_FB_ID_RE = re.compile(r"(?:/reel/|/videos/|[?&]v=|/share/r/)([A-Za-z0-9_-]+)")
+_IG_CODE_RE = re.compile(r"/(?:reel|p)/([A-Za-z0-9_-]+)")
+
+
+def _extract_fb_reel_id(url: str) -> str:
+    m = _FB_ID_RE.search(url or "")
+    return m.group(1) if m else ""
+
+
+def _extract_ig_shortcode(url: str) -> str:
+    m = _IG_CODE_RE.search(url or "")
+    return m.group(1) if m else ""
 
 
 def _upsert_ig_row(payload: dict) -> None:
@@ -57,18 +69,21 @@ async def _check_fb_reels(fb_rows: list[dict], fb_page_url: str) -> tuple[int, i
 
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            visible_ids: set[str] = set()
+            visible_map: dict[str, str] = {}
             reels_tab = f"{fb_page_url.rstrip('/')}/reels/"
             try:
                 await page.goto(reels_tab, wait_until="domcontentloaded", timeout=25000)
-                await asyncio.sleep(2.5)
-                hrefs = await page.evaluate(
-                    """() => Array.from(document.querySelectorAll('a[href*="/reel/"]')).map(a => a.href)"""
-                )
-                for h in hrefs or []:
-                    m = _REEL_ID_RE.search(h)
-                    if m:
-                        visible_ids.add(m.group(1))
+                await asyncio.sleep(2.0)
+                for _ in range(3):
+                    hrefs = await page.evaluate(
+                        """() => Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="watch/?v="], a[href*="/videos/"]')).map(a => a.href)"""
+                    )
+                    for h in hrefs or []:
+                        rid = _extract_fb_reel_id(h)
+                        if rid and rid not in visible_map:
+                            visible_map[rid] = f"https://www.facebook.com/reel/{rid}"
+                    await page.evaluate("window.scrollBy(0, 1200)")
+                    await asyncio.sleep(1.1)
             except Exception:
                 pass
 
@@ -76,10 +91,12 @@ async def _check_fb_reels(fb_rows: list[dict], fb_page_url: str) -> tuple[int, i
                 fb_url = (row.get("fb_reel_url") or "").strip()
                 if not fb_url:
                     continue
-                m = _REEL_ID_RE.search(fb_url)
-                reel_id = m.group(1) if m else ""
+                rid = _extract_fb_reel_id(fb_url)
+                canonical_url = visible_map.get(rid) or (
+                    f"https://www.facebook.com/reel/{rid}" if rid else fb_url
+                )
 
-                exists = bool(reel_id and reel_id in visible_ids)
+                exists = bool(rid and rid in visible_map)
                 if not exists:
                     try:
                         await page.goto(fb_url, wait_until="domcontentloaded", timeout=20000)
@@ -96,11 +113,19 @@ async def _check_fb_reels(fb_rows: list[dict], fb_page_url: str) -> tuple[int, i
 
                 if exists:
                     live_count += 1
-                    if row.get("status") != "published" or row.get("error_message"):
+                    if (
+                        (row.get("status") or "").lower() != "published"
+                        or row.get("error_message")
+                        or (rid and row.get("fb_reel_url") != canonical_url)
+                    ):
                         sb_fetch(
                             f"fb_reels_history?id=eq.{row['id']}",
                             "PATCH",
-                            {"status": "published", "error_message": None},
+                            {
+                                "status": "published",
+                                "error_message": None,
+                                "fb_reel_url": canonical_url,
+                            },
                         )
                         updated_count += 1
                 else:
@@ -137,38 +162,45 @@ async def _check_ig_reels(
         ctx = await launch_ig_context(pw, headless=True)
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            visible_urls: list[str] = []
+            visible_map: dict[str, str] = {}
             if ig_profile_url and ig_profile_url.startswith("http"):
                 for suffix in ("reels/", ""):
                     try:
                         target = f"{ig_profile_url.rstrip('/')}/{suffix}"
                         await page.goto(target, wait_until="domcontentloaded", timeout=25000)
-                        await asyncio.sleep(2.5)
-                        hrefs = await page.evaluate(
-                            """() => Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]')).map(a => a.getAttribute('href') || '')"""
-                        )
-                        for h in hrefs or []:
-                            full = h if h.startswith("http") else f"https://www.instagram.com{h}"
-                            if full not in visible_urls:
-                                visible_urls.append(full)
-                        if visible_urls:
+                        await asyncio.sleep(2.0)
+                        for _ in range(3):
+                            hrefs = await page.evaluate(
+                                """() => Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]')).map(a => a.getAttribute('href') || '')"""
+                            )
+                            for h in hrefs or []:
+                                code = _extract_ig_shortcode(h)
+                                if code and code not in visible_map:
+                                    visible_map[code] = f"https://www.instagram.com/reel/{code}/"
+                            await page.evaluate("window.scrollBy(0, 1200)")
+                            await asyncio.sleep(1.1)
+                        if visible_map:
                             break
                     except Exception:
                         pass
 
-            recorded_urls = {
-                (r.get("reel_url") or r.get("ig_reel_url") or "").strip().rstrip("/")
+            recorded_codes = {
+                _extract_ig_shortcode(r.get("reel_url") or r.get("ig_reel_url") or "")
                 for r in ig_rows
                 if (r.get("reel_url") or r.get("ig_reel_url"))
             }
+            recorded_codes.discard("")
 
-            # Check existing ig_reels_history rows
             for row in ig_rows:
                 ig_url = (row.get("reel_url") or row.get("ig_reel_url") or "").strip()
                 if not ig_url:
                     continue
-                path_part = ig_url.replace("https://www.instagram.com", "").strip("/")
-                exists = bool(path_part and any(path_part in vu for vu in visible_urls))
+                code = _extract_ig_shortcode(ig_url)
+                canonical_url = visible_map.get(code) or (
+                    f"https://www.instagram.com/reel/{code}/" if code else ig_url
+                )
+
+                exists = bool(code and code in visible_map)
                 if not exists:
                     try:
                         await page.goto(ig_url, wait_until="domcontentloaded", timeout=20000)
@@ -183,11 +215,19 @@ async def _check_ig_reels(
 
                 if exists:
                     live_count += 1
-                    if (row.get("status") or "").lower() != "published" or row.get("error_message"):
+                    if (
+                        (row.get("status") or "").lower() != "published"
+                        or row.get("error_message")
+                        or (code and ig_url != canonical_url)
+                    ):
                         sb_fetch(
                             f"ig_reels_history?id=eq.{row['id']}",
                             "PATCH",
-                            {"status": "published", "error_message": None},
+                            {
+                                "status": "published",
+                                "error_message": None,
+                                "reel_url": canonical_url,
+                            },
                         )
                         updated_count += 1
                 else:
@@ -200,12 +240,15 @@ async def _check_ig_reels(
                         )
                         updated_count += 1
 
-            # Backfill unrecorded live IG reels onto unlinked FB history rows (e.g. if earlier DB write failed)
-            unrecorded_live = [u for u in visible_urls if u.rstrip("/") not in recorded_urls]
+            # Backfill unrecorded live IG reels onto unlinked FB history rows
+            unrecorded_live = [
+                url for code, url in visible_map.items() if code not in recorded_codes
+            ]
             ig_keys = {r["source_key"] for r in ig_rows if r.get("source_key")}
             unlinked_fb = [
                 fb for fb in fb_rows
-                if fb.get("source_key") and fb["source_key"] not in ig_keys
+                if fb.get("source_key")
+                and fb["source_key"] not in ig_keys
                 and (fb.get("status") or "").lower() == "published"
             ]
             for live_url, fb_match in zip(unrecorded_live, unlinked_fb):
@@ -239,8 +282,8 @@ async def main():
     fb_page_url = (cfg.get("fb_page_url") or "https://www.facebook.com/dekhbinaki").strip()
     ig_profile_url = (cfg.get("ig_profile_url") or "https://www.instagram.com/").strip()
 
-    fb_rows = sb_fetch("fb_reels_history?order=created_at.desc&limit=25") or []
-    ig_rows = sb_fetch("ig_reels_history?order=created_at.desc&limit=25") or []
+    fb_rows = sb_fetch("fb_reels_history?order=created_at.desc&limit=30") or []
+    ig_rows = sb_fetch("ig_reels_history?order=created_at.desc&limit=30") or []
 
     fb_live, fb_missing, fb_upd = await _check_fb_reels(fb_rows, fb_page_url)
     ig_live, ig_missing, ig_upd = await _check_ig_reels(ig_rows, fb_rows, ig_profile_url)

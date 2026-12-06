@@ -175,6 +175,97 @@ async def _attach_reel_file(context, page, mp4_path: str):
     raise RuntimeError(f"Failed to attach video file to Instagram Create modal: {last_err}")
 
 
+async def _pin_ig_first_comment(page, comment_url: str) -> bool:
+    """Hover the newly posted IG comment, open its '...' options menu, and click Pin."""
+    try:
+        row_selectors = [
+            f'ul li:has-text("{comment_url}")',
+            f'div[role="button"]:has-text("{comment_url}")',
+            f'div:has-text("{comment_url}")',
+        ]
+        comment_row = None
+        for sel in row_selectors:
+            loc = page.locator(sel).last
+            if await _safe_visible(loc, timeout_ms=3000):
+                comment_row = loc
+                break
+
+        if comment_row is not None:
+            try:
+                await comment_row.scroll_into_view_if_needed()
+                await comment_row.hover()
+                await asyncio.sleep(0.8)
+            except Exception:
+                pass
+
+        search_root = comment_row if comment_row is not None else page
+        more_clicked = False
+        for m_sel in (
+            'button[aria-label*="Comment options" i]',
+            'div[role="button"]:has(svg[aria-label*="Comment options" i])',
+            'svg[aria-label="Comment options"]',
+            'svg[aria-label="More options"]',
+            'button[aria-label*="More options" i]',
+        ):
+            m_loc = search_root.locator(m_sel).first
+            if await _safe_visible(m_loc, timeout_ms=2500):
+                await m_loc.click()
+                more_clicked = True
+                break
+
+        if not more_clicked and comment_row is not None:
+            more_clicked = await _click_first_visible(
+                page,
+                [
+                    'button[aria-label*="Comment options" i]',
+                    'svg[aria-label="Comment options"]',
+                ],
+                timeout_ms=2000,
+            )
+
+        if not more_clicked:
+            add_log("SCHEDULER", "warn", "IG First Comment pin skipped: comment '...' options button not found.")
+            return False
+
+        await asyncio.sleep(0.8)
+        pin_clicked = await _click_first_visible(
+            page,
+            [
+                'div[role="dialog"] button:has-text("Pin comment")',
+                'div[role="dialog"] button:has-text("Pin")',
+                'button:has-text("Pin comment")',
+                'button:has-text("Pin")',
+                'div[role="button"]:has-text("Pin comment")',
+                'span:has-text("Pin comment")',
+            ],
+            timeout_ms=3000,
+        )
+        if not pin_clicked:
+            try:
+                await page.keyboard.press("Escape")
+            except Exception:
+                pass
+            add_log("SCHEDULER", "warn", "IG First Comment pin skipped: 'Pin' option not found.")
+            return False
+
+        await asyncio.sleep(0.8)
+        # Confirm Pin dialog if shown
+        await _click_first_visible(
+            page,
+            [
+                'div[role="dialog"] button:has-text("Pin")',
+                'button:has-text("Pin")',
+            ],
+            timeout_ms=2000,
+        )
+        await asyncio.sleep(1.0)
+        add_log("SCHEDULER", "success", "IG First Comment pinned")
+        return True
+    except Exception as exc:
+        add_log("SCHEDULER", "warn", f"IG First Comment pin skipped: {exc}")
+        return False
+
+
 async def publish_ig_reel_playwright(
     mp4_path: str,
     caption: str,
@@ -186,6 +277,7 @@ async def publish_ig_reel_playwright(
     result = {
         "reel_url": None,
         "comment_posted": False,
+        "comment_pinned": False,
     }
 
     async with async_playwright() as pw:
@@ -426,6 +518,8 @@ async def publish_ig_reel_playwright(
                         "info" if comment_posted else "warn",
                         f"IG First Comment ({comment_url}): {'posted' if comment_posted else 'comment box unavailable'}",
                     )
+                    if comment_posted:
+                        result["comment_pinned"] = await _pin_ig_first_comment(page, comment_url)
                 except Exception as c_exc:
                     add_log("SCHEDULER", "warn", f"IG First Comment skipped: {c_exc}")
 

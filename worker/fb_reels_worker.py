@@ -376,6 +376,7 @@ async def _pin_first_comment(page, target_url: str) -> bool:
 
     search_root = comment_node or page
     more_selectors = [
+        'div[role="button"][aria-label*="Edit or delete this" i]',
         'div[role="button"][aria-label*="Hide or delete" i]',
         'div[role="button"][aria-label*="More options" i]',
         'div[role="button"][aria-label*="Comment options" i]',
@@ -415,7 +416,7 @@ async def _pin_first_comment(page, target_url: str) -> bool:
         await confirm_pin.click()
         await _human_delay(1.2, 2.0)
 
-    add_log("SCHEDULER", "success", "comment_pinned: first comment pinned at top.")
+    add_log("SCHEDULER", "success", "FB First Comment pinned: first comment pinned at top.")
     return True
 
 
