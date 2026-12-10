@@ -381,6 +381,10 @@ async def scrape_social_media_photos(page_url: str, limit: int = 15) -> list[dic
 
 async def collect_and_upload_fb_photos(page_url: str, limit: int = 15) -> int:
     """Deprecated local cleaner path — forwards directly to Gemini 2-version collector."""
+    rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
+    if rows and rows[0].get("social_media_master_enabled") is False:
+        add_log("info", "Photo collection skipped: Social Media Master Automation is OFF.")
+        return 0
     from collect_and_enhance_safe_photos import collect_and_enhance
 
     return await collect_and_enhance([page_url], limit_per_page=limit)
@@ -411,10 +415,13 @@ async def main():
         if idx + 1 < len(sys.argv):
             cli_url = sys.argv[idx + 1].strip()
 
-    settings_rows = sb_fetch(
-        "automation_settings?id=eq.1&select=fb_photo_scrape_url,fb_photo_sources,fb_photo_auto_enabled,fb_photo_interval_hours,fb_photo_last_run_at&limit=1"
-    ) or []
+    settings_rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
     settings = settings_rows[0] if settings_rows else {}
+
+    if settings.get("social_media_master_enabled") is False:
+        print("[FB_PHOTOS] Skipped (social_media_master_enabled is OFF).", flush=True)
+        add_log("info", "Photo scraper skipped: Social Media Master Automation is OFF.")
+        return
 
     if is_cron:
         if not settings.get("fb_photo_auto_enabled"):

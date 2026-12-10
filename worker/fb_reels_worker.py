@@ -807,6 +807,12 @@ async def main():
         flush=True,
     )
 
+    if settings.get("social_media_master_enabled") is False and not dry_run:
+        msg = "FB Reels skipped: Social Media Master Automation is OFF."
+        print(f"[FB_REELS] {msg}", flush=True)
+        add_log("SCHEDULER", "info", msg)
+        return
+
     if not settings.get("fb_reels_enabled") and not force and not dry_run:
         print("[FB_REELS] Skipped (fb_reels_enabled is OFF).", flush=True)
         return

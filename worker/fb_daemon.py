@@ -88,67 +88,95 @@ async def daemon_loop():
 
             rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
             row = rows[0] if rows else {}
+            social_master_enabled = row.get("social_media_master_enabled", True) is not False
             target_url = (row.get("fb_photo_scrape_url") or "").strip()
             manual_trigger = (row.get("manual_reel_trigger") or "").strip().lower()
             manual_source_key = (row.get("manual_reel_source_key") or "").strip()
             ig_sync_requested = bool(row.get("ig_profile_sync_requested"))
             reels_history_sync_requested = bool(row.get("reels_history_sync_requested"))
 
-            if target_url:
-                log.info("Picked up scrape job: %s", target_url)
-                add_log("info", f"Picked up scrape job: {target_url}")
-                try:
-                    uploaded = await collect_and_upload_fb_photos(target_url, limit=15)
-                    log.info("Uploaded %d photos to R2 from %s", uploaded, target_url)
-                    add_log("success", f"Uploaded {uploaded} photos to R2 from {target_url}")
-                except Exception as job_exc:
-                    log.exception("Photo collection failed for %s", target_url)
-                    add_log("error", f"Photo collection failed for {target_url}: {job_exc}")
-                finally:
+            if not social_master_enabled:
+                # Standby mode: clear any queued scrape/post triggers cleanly without launching Playwright or FFmpeg
+                if target_url:
+                    add_log("warn", "Collect & Send skipped: Social Media Master Automation is OFF.")
                     try:
                         sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
                     except Exception:
-                        log.exception("Failed to clear fb_photo_scrape_url")
-
-            if ig_sync_requested:
-                log.info("Picked up ig_profile_sync_requested=true")
-                try:
-                    await _run_worker_script("ig_session_init.py", "--sync-from-facebook")
-                except Exception as sync_exc:
-                    log.exception("IG profile sync failed")
-                    add_log("error", f"Instagram profile sync failed: {sync_exc}")
-                finally:
-                    try:
-                        sb_fetch("automation_settings?id=eq.1", "PATCH", {"ig_profile_sync_requested": False})
-                    except Exception:
-                        log.exception("Failed to clear ig_profile_sync_requested")
-
-            if manual_trigger in ("facebook", "instagram", "both"):
-                log.info("Picked up manual_reel_trigger=%s source_key=%s", manual_trigger, manual_source_key or "auto")
-                try:
-                    if manual_trigger in ("facebook", "both"):
-                        await _run_worker_script("fb_reels_worker.py", "--force")
-                    if manual_trigger in ("instagram", "both"):
-                        if manual_source_key:
-                            await _run_worker_script("ig_reels_worker.py", "--force", "--source-key", manual_source_key)
-                        else:
-                            await _run_worker_script("ig_reels_worker.py", "--force")
-                except Exception as reel_exc:
-                    log.exception("Manual reel trigger failed (%s)", manual_trigger)
-                    add_log("error", f"Manual reel post failed ({manual_trigger}): {reel_exc}")
-                finally:
+                        pass
+                if manual_trigger in ("facebook", "instagram", "both"):
+                    add_log("warn", f"Manual Reel Post ({manual_trigger}) skipped: Social Media Master Automation is OFF.")
                     try:
                         sb_fetch(
                             "automation_settings?id=eq.1",
                             "PATCH",
                             {"manual_reel_trigger": "", "manual_reel_source_key": ""},
                         )
-                        log.info("Cleared manual_reel_trigger.")
                     except Exception:
                         try:
                             sb_fetch("automation_settings?id=eq.1", "PATCH", {"manual_reel_trigger": ""})
                         except Exception:
-                            log.exception("Failed to clear manual_reel_trigger")
+                            pass
+                if ig_sync_requested:
+                    try:
+                        sb_fetch("automation_settings?id=eq.1", "PATCH", {"ig_profile_sync_requested": False})
+                    except Exception:
+                        pass
+            else:
+                if target_url:
+                    log.info("Picked up scrape job: %s", target_url)
+                    add_log("info", f"Picked up scrape job: {target_url}")
+                    try:
+                        uploaded = await collect_and_upload_fb_photos(target_url, limit=15)
+                        log.info("Uploaded %d photos to R2 from %s", uploaded, target_url)
+                        add_log("success", f"Uploaded {uploaded} photos to R2 from {target_url}")
+                    except Exception as job_exc:
+                        log.exception("Photo collection failed for %s", target_url)
+                        add_log("error", f"Photo collection failed for {target_url}: {job_exc}")
+                    finally:
+                        try:
+                            sb_fetch("automation_settings?id=eq.1", "PATCH", {"fb_photo_scrape_url": ""})
+                        except Exception:
+                            log.exception("Failed to clear fb_photo_scrape_url")
+
+                if ig_sync_requested:
+                    log.info("Picked up ig_profile_sync_requested=true")
+                    try:
+                        await _run_worker_script("ig_session_init.py", "--sync-from-facebook")
+                    except Exception as sync_exc:
+                        log.exception("IG profile sync failed")
+                        add_log("error", f"Instagram profile sync failed: {sync_exc}")
+                    finally:
+                        try:
+                            sb_fetch("automation_settings?id=eq.1", "PATCH", {"ig_profile_sync_requested": False})
+                        except Exception:
+                            log.exception("Failed to clear ig_profile_sync_requested")
+
+                if manual_trigger in ("facebook", "instagram", "both"):
+                    log.info("Picked up manual_reel_trigger=%s source_key=%s", manual_trigger, manual_source_key or "auto")
+                    try:
+                        if manual_trigger in ("facebook", "both"):
+                            await _run_worker_script("fb_reels_worker.py", "--force")
+                        if manual_trigger in ("instagram", "both"):
+                            if manual_source_key:
+                                await _run_worker_script("ig_reels_worker.py", "--force", "--source-key", manual_source_key)
+                            else:
+                                await _run_worker_script("ig_reels_worker.py", "--force")
+                    except Exception as reel_exc:
+                        log.exception("Manual reel trigger failed (%s)", manual_trigger)
+                        add_log("error", f"Manual reel post failed ({manual_trigger}): {reel_exc}")
+                    finally:
+                        try:
+                            sb_fetch(
+                                "automation_settings?id=eq.1",
+                                "PATCH",
+                                {"manual_reel_trigger": "", "manual_reel_source_key": ""},
+                            )
+                            log.info("Cleared manual_reel_trigger.")
+                        except Exception:
+                            try:
+                                sb_fetch("automation_settings?id=eq.1", "PATCH", {"manual_reel_trigger": ""})
+                            except Exception:
+                                log.exception("Failed to clear manual_reel_trigger")
 
             if reels_history_sync_requested:
                 log.info("Picked up reels_history_sync_requested=true")

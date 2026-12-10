@@ -580,6 +580,11 @@ async def collect_and_enhance(page_urls: list[str], limit_per_page: int = 2, cli
         raise RuntimeError("automation_settings (id=1) not found.")
     settings = settings_rows[0]
 
+    if settings.get("social_media_master_enabled") is False:
+        add_log("info", "Collect & Send skipped: Social Media Master Automation is OFF.")
+        print("[COLLECT] Skipped (social_media_master_enabled is OFF).", flush=True)
+        return 0
+
     mode, api_key = _resolve_enhance_mode(settings, cli_mode)
     print(f"[COLLECT] Enhance mode: {mode.upper()} (batch limit={limit_per_page}/page)", flush=True)
 

@@ -641,7 +641,19 @@ export function App() {
               igHistory={igReelsHistory}
               deleteQueue={reelDeleteQueue}
               safePhotos={safePhotos}
-              onSaveFbSettings={handleSaveSettings}
+              onSaveFbSettings={async (patch) => {
+                await handleSaveSettings(patch);
+                if (typeof patch.social_media_master_enabled === 'boolean') {
+                  await supabase.from('automation_logs').insert({
+                    stage: 'SCHEDULER',
+                    level: patch.social_media_master_enabled ? 'info' : 'warn',
+                    message: patch.social_media_master_enabled
+                      ? 'Social Media Master Automation enabled — FB/IG Reels & photo collection resumed.'
+                      : 'Social Media Master Automation disabled — all scheduled FB & IG Reels and photo collection halted.',
+                  });
+                  await refreshAll();
+                }
+              }}
               onSyncFromFacebook={async (overrides) => {
                 if (!session?.access_token) return;
                 const res = await fetch('/api/sync-ig-profile', {

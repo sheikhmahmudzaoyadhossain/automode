@@ -637,6 +637,12 @@ async def main():
         raise RuntimeError("automation_settings (id=1) not found.")
     settings = settings_rows[0]
 
+    if settings.get("social_media_master_enabled") is False and not dry_run:
+        msg = "IG Reels skipped: Social Media Master Automation is OFF."
+        print(f"[IG_REELS] {msg}", flush=True)
+        add_log("SCHEDULER", "info", msg)
+        return
+
     if not settings.get("ig_reels_enabled") and not force and not dry_run:
         print("[IG_REELS] Skipped (ig_reels_enabled is OFF).", flush=True)
         return

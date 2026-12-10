@@ -196,6 +196,7 @@ export function FacebookView({
   const [savingSchedule, setSavingSchedule] = useState(false);
 
   // Manual post & unified delete state
+  const [togglingMaster, setTogglingMaster] = useState(false);
   const [postingTarget, setPostingTarget] = useState<'facebook' | 'instagram' | 'both' | null>(null);
   const [postingSourceKey, setPostingSourceKey] = useState<string | null>(null);
   const [syncingHistory, setSyncingHistory] = useState(false);
@@ -319,6 +320,19 @@ export function FacebookView({
     }
   };
 
+  const socialMasterEnabled = settings?.social_media_master_enabled !== false;
+
+  const handleToggleMaster = async () => {
+    setTogglingMaster(true);
+    try {
+      await onSaveFbSettings({
+        social_media_master_enabled: !socialMasterEnabled,
+      });
+    } finally {
+      setTogglingMaster(false);
+    }
+  };
+
   const handleManualPost = async (platform: 'facebook' | 'instagram' | 'both', sourceKey?: string) => {
     setPostingTarget(platform);
     setPostingSourceKey(sourceKey || null);
@@ -437,36 +451,67 @@ export function FacebookView({
 
   return (
     <div className="space-y-6">
-      {/* Worker Status + Quick Post Both Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <div className="flex items-center gap-2.5">
-          <Activity
-            className={`h-4 w-4 shrink-0 ${
-              workerOnline ? 'text-emerald-400' : 'text-amber-400'
-            }`}
-          />
-          <div className="text-xs">
-            <span className="font-bold text-white">PC Reels Daemon: </span>
-            <span className={workerOnline ? 'font-semibold text-emerald-300' : 'font-semibold text-amber-300'}>
-              {workerOnline ? 'Online (Ready for Instant Post & Delete)' : 'Offline (Start worker/fb_daemon.py)'}
-            </span>
+      {/* Master Social Media Automation + Worker Status + Quick Post Both Bar */}
+      <div className="space-y-3">
+        <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <Activity
+              className={`h-4 w-4 shrink-0 ${
+                workerOnline ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            />
+            <div className="text-xs">
+              <span className="font-bold text-white">PC Reels Daemon: </span>
+              <span className={workerOnline ? 'font-semibold text-emerald-300' : 'font-semibold text-amber-300'}>
+                {workerOnline ? 'Online (Ready for Instant Post & Delete)' : 'Offline (Start worker/fb_daemon.py)'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <button
+              type="button"
+              disabled={togglingMaster}
+              onClick={() => void handleToggleMaster()}
+              className={`inline-flex w-full items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition disabled:opacity-60 sm:w-auto ${
+                socialMasterEnabled
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.2)] hover:bg-emerald-500/25'
+                  : 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  socialMasterEnabled ? 'animate-pulse bg-emerald-400' : 'bg-rose-400'
+                }`}
+              />
+              {togglingMaster
+                ? 'Updating...'
+                : `Social Media Master: ${socialMasterEnabled ? 'ON' : 'OFF'}`}
+            </button>
+
+            <button
+              type="button"
+              disabled={!socialMasterEnabled || postingTarget !== null || manualTrigger !== ''}
+              onClick={() => void handleManualPost('both')}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-fuchsia-500 to-blue-500 px-4 py-2 text-xs font-bold text-white shadow transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+            >
+              {postingTarget === 'both' || manualTrigger === 'both' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              {postingTarget === 'both' || manualTrigger === 'both'
+                ? 'Posting to IG + FB...'
+                : 'Post Now Both'}
+            </button>
           </div>
         </div>
-        <button
-          type="button"
-          disabled={postingTarget !== null || manualTrigger !== ''}
-          onClick={() => void handleManualPost('both')}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-fuchsia-500 to-blue-500 px-4 py-2 text-xs font-bold text-white shadow transition hover:opacity-90 disabled:opacity-60 sm:w-auto"
-        >
-          {postingTarget === 'both' || manualTrigger === 'both' ? (
-            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Send className="h-3.5 w-3.5" />
-          )}
-          {postingTarget === 'both' || manualTrigger === 'both'
-            ? 'Posting to IG + FB...'
-            : 'Post Now Both'}
-        </button>
+
+        {!socialMasterEnabled && (
+          <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-semibold text-rose-200">
+            Social Media Automation is OFF — All scheduled Facebook &amp; Instagram Reels posting and background photo collection are halted.
+          </div>
+        )}
       </div>
 
       {/* 1. Instagram Browser Login Session (ABOVE Facebook) */}
@@ -1029,8 +1074,8 @@ export function FacebookView({
           <button
             type="button"
             onClick={() => void handleCollectSubmit()}
-            disabled={savedSources.length === 0 || scraping || Boolean(settings?.fb_photo_scrape_url?.trim())}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60 sm:w-auto sm:py-2"
+            disabled={!socialMasterEnabled || savedSources.length === 0 || scraping || Boolean(settings?.fb_photo_scrape_url?.trim())}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:py-2"
           >
             {scraping || settings?.fb_photo_scrape_url?.trim() ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -1152,6 +1197,7 @@ export function FacebookView({
                           <button
                             type="button"
                             disabled={
+                              !socialMasterEnabled ||
                               postingTarget !== null ||
                               (manualTrigger === 'instagram' && manualSourceKey === row.source_key)
                             }
@@ -1311,6 +1357,7 @@ export function FacebookView({
                             <button
                               type="button"
                               disabled={
+                                !socialMasterEnabled ||
                                 postingTarget !== null ||
                                 (manualTrigger === 'instagram' && manualSourceKey === row.source_key)
                               }

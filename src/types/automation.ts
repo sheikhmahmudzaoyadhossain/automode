@@ -91,6 +91,7 @@ export interface AutomationSettings {
   manual_reel_source_key?: string;
   worker_heartbeat_at?: string | null;
   reels_history_sync_requested?: boolean;
+  social_media_master_enabled?: boolean;
   updated_at: string;
 }
 
