@@ -6,7 +6,12 @@ import { StageToggle } from './StageToggle';
 interface TelegramBotViewProps {
   settings: AutomationSettings | null;
   queue: AutomationQueueItem[];
-  onSaveTelegram: (botToken: string, chatId: string, delaySeconds: number) => Promise<void>;
+  onSaveTelegram: (
+    botToken: string,
+    chatId: string,
+    delaySeconds: number,
+    adminUsername: string
+  ) => Promise<void>;
   onTestPost: () => Promise<void>;
   onToggleAutoTelegram: () => Promise<void>;
   onPostNow: (queueId: string) => Promise<void>;
@@ -25,6 +30,9 @@ export function TelegramBotView({
   const [delaySeconds, setDelaySeconds] = useState(
     String(settings?.telegram_delay_seconds ?? 3.5)
   );
+  const [adminUsername, setAdminUsername] = useState(
+    settings?.telegram_admin_username || 'aotoadder'
+  );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
@@ -37,7 +45,12 @@ export function TelegramBotView({
     e.preventDefault();
     setSaving(true);
     try {
-      await onSaveTelegram(botToken.trim(), chatId.trim(), Number(delaySeconds) || 3.5);
+      await onSaveTelegram(
+        botToken.trim(),
+        chatId.trim(),
+        Number(delaySeconds) || 3.5,
+        adminUsername.trim().replace(/^@+/, '').toLowerCase() || 'aotoadder'
+      );
     } finally {
       setSaving(false);
     }
@@ -112,18 +125,37 @@ export function TelegramBotView({
           </div>
         </div>
 
-        <div className="w-full sm:max-w-xs">
-          <label className="mb-1 block text-xs font-medium text-slate-300">
-            Anti-Flood Delay (seconds)
-          </label>
-          <input
-            type="number"
-            step="0.5"
-            min="1"
-            value={delaySeconds}
-            onChange={(e) => setDelaySeconds(e.target.value)}
-            className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
-          />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Anti-Flood Delay (seconds)
+            </label>
+            <input
+              type="number"
+              step="0.5"
+              min="1"
+              value={delaySeconds}
+              onChange={(e) => setDelaySeconds(e.target.value)}
+              className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Authorized Inbox Admin Username (without @)
+            </label>
+            <input
+              type="text"
+              required
+              value={adminUsername}
+              onChange={(e) => setAdminUsername(e.target.value)}
+              placeholder="aotoadder"
+              className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Only <code className="text-emerald-300">@{adminUsername.replace(/^@+/, '') || 'aotoadder'}</code> can send videos or multi-part albums directly to the bot inbox.
+            </p>
+          </div>
         </div>
 
         <button

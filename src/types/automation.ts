@@ -54,6 +54,8 @@ export interface AutomationSettings {
   telegram_bot_token: string;
   telegram_chat_id: string;
   telegram_delay_seconds: number;
+  telegram_admin_username?: string;
+  telegram_update_offset?: number;
   site_name: string;
   site_logo_url: string;
   dest_site_url: string;

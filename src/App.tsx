@@ -640,11 +640,12 @@ export function App() {
             <TelegramBotView
               settings={settings}
               queue={queue}
-              onSaveTelegram={(token, chatId, delay) =>
+              onSaveTelegram={(token, chatId, delay, adminUsername) =>
                 handleSaveSettings({
                   telegram_bot_token: token,
                   telegram_chat_id: chatId,
                   telegram_delay_seconds: delay,
+                  telegram_admin_username: adminUsername,
                 })
               }
               onTestPost={async () => {

@@ -213,6 +213,12 @@ async def daemon_loop():
             except Exception as thumb_exc:
                 log.warning("Video thumbnail check/run warning: %s", thumb_exc)
 
+            try:
+                from telegram_inbox import poll_telegram_inbox
+                await poll_telegram_inbox()
+            except Exception as tg_exc:
+                log.warning("Telegram inbox poll warning: %s", tg_exc)
+
         except Exception as poll_exc:
             log.warning("Poll error: %s", poll_exc)
 
