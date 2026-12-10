@@ -271,7 +271,10 @@ export function extractPostMedia(
     rawThumb && !isBadImage(rawThumb) ? rawThumb : contentImages[0] || '';
 
   const allParts = [...videos, ...contentImages];
-  if (!thumbnail_url || allParts.length === 0) {
+  if (allParts.length === 0) {
+    return null;
+  }
+  if (!thumbnail_url && videos.length === 0) {
     return null;
   }
 
@@ -550,10 +553,9 @@ export async function scrapeUniversalSource(
 
   // 4. Universal 2-Step HTML Crawler
   const discoveredUrls = new Map<string, { url: string; thumb?: string }>();
-  for (const m of homeHtml.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]{0,600}?)<\/a>/gi)) {
+  for (const m of homeHtml.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]{0,800}?)<\/a>/gi)) {
     const href = m[1];
     const inner = m[2];
-    if (!/<img/i.test(inner)) continue;
     const resolved = resolveUrl(href, sourceUrl);
     if (!resolved) continue;
     try {
@@ -564,6 +566,10 @@ export async function scrapeUniversalSource(
       if (/\/(?:category|tag|page|wp-login|admin|contact|privacy|terms|dmca)\b/i.test(u.pathname)) {
         continue;
       }
+      const hasImgOrVid = /<(?:img|video|source)\b/i.test(inner);
+      const looksLikeVideoSlug = /\/(?:video|watch|post|mms|clip|v)\b|[a-z0-9]+-[a-z0-9-]+/i.test(u.pathname);
+      if (!hasImgOrVid && !looksLikeVideoSlug) continue;
+
       const cardThumb = extractImagesFromFragment(inner, sourceUrl)[0];
       if (!discoveredUrls.has(resolved)) {
         discoveredUrls.set(resolved, { url: resolved, thumb: cardThumb });

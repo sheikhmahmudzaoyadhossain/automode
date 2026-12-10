@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -108,6 +108,23 @@ export function DashboardView({
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [adding, setAdding] = useState(false);
+  const [pageSize, setPageSize] = useState<'10' | '20' | '50' | '100' | 'all'>('20');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  const numericPageSize = pageSize === 'all' ? Math.max(queue.length, 1) : Number(pageSize);
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(queue.length / numericPageSize));
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const visibleQueue = useMemo(() => {
+    if (pageSize === 'all') return queue;
+    const start = (currentPage - 1) * numericPageSize;
+    return queue.slice(start, start + numericPageSize);
+  }, [queue, pageSize, currentPage, numericPageSize]);
 
   const uploadedCount = queue.filter((q) => q.upload_status === 'uploaded').length;
   const postedCount = queue.filter((q) => q.telegram_status === 'posted').length;
@@ -308,30 +325,66 @@ export function DashboardView({
 
       {/* Video Queue Table (STATIC THUMBNAILS ONLY — NO PLAY OVERLAYS) */}
       <section className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
-          <h2 className="text-sm font-bold text-white">Video Queue ({queue.length})</h2>
-          <span className="text-[11px] text-slate-500">Static thumbnails only</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold text-white">Video Queue ({queue.length})</h2>
+            <span className="hidden text-[11px] text-slate-500 sm:inline">Static thumbnails only</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[11px] text-slate-400">Show:</span>
+            <select
+              aria-label="Video Queue page size"
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(e.target.value as '10' | '20' | '50' | '100' | 'all');
+                setCurrentPage(1);
+              }}
+              className="rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1 text-xs font-semibold text-white outline-none focus:border-emerald-500"
+            >
+              <option value="10">10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="all">All ({queue.length})</option>
+            </select>
+          </div>
         </div>
 
         {/* Mobile Stacked Cards */}
         <div className="divide-y divide-slate-800/60 md:hidden">
-          {queue.length === 0 ? (
+          {visibleQueue.length === 0 ? (
             <div className="px-4 py-10 text-center text-xs text-slate-500">
               Queue is empty. Only brand-new future posts will appear here.
             </div>
           ) : (
-            queue.map((item) => {
+            visibleQueue.map((item) => {
               const badge = getOverallStatus(item, settings);
               const busy = busyItemId === item.id;
+              const directVid = (item.video_parts || []).find((p) => /\.(mp4|webm|mov)(\?|$)/i.test(p));
               return (
                 <div key={item.id} className="space-y-3 p-4">
                   <div className="flex items-start gap-3">
-                    <img
-                      src={item.thumbnail_url}
-                      alt={item.title}
-                      loading="lazy"
-                      className="h-14 w-24 shrink-0 rounded-lg border border-slate-800 object-cover"
-                    />
+                    {item.thumbnail_url ? (
+                      <img
+                        src={item.thumbnail_url}
+                        alt={item.title}
+                        loading="lazy"
+                        className="h-14 w-24 shrink-0 rounded-lg border border-slate-800 object-cover"
+                      />
+                    ) : directVid ? (
+                      <video
+                        src={`${directVid}#t=1.5`}
+                        preload="metadata"
+                        muted
+                        playsInline
+                        className="h-14 w-24 shrink-0 rounded-lg border border-slate-800 bg-slate-950 object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-14 w-24 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950 text-[10px] text-slate-500">
+                        No Thumb
+                      </div>
+                    )}
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="line-clamp-2 text-xs font-semibold text-slate-100">
                         {item.title}
@@ -439,25 +492,40 @@ export function DashboardView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {queue.length === 0 ? (
+              {visibleQueue.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                     Queue is empty. Only brand-new future posts will appear here.
                   </td>
                 </tr>
               ) : (
-                queue.map((item) => {
+                visibleQueue.map((item) => {
                   const badge = getOverallStatus(item, settings);
                   const busy = busyItemId === item.id;
+                  const directVid = (item.video_parts || []).find((p) => /\.(mp4|webm|mov)(\?|$)/i.test(p));
                   return (
                     <tr key={item.id} className="transition hover:bg-slate-800/25">
                       <td className="px-4 py-3">
-                        <img
-                          src={item.thumbnail_url}
-                          alt={item.title}
-                          loading="lazy"
-                          className="h-12 w-20 rounded-lg border border-slate-800 object-cover"
-                        />
+                        {item.thumbnail_url ? (
+                          <img
+                            src={item.thumbnail_url}
+                            alt={item.title}
+                            loading="lazy"
+                            className="h-12 w-20 rounded-lg border border-slate-800 object-cover"
+                          />
+                        ) : directVid ? (
+                          <video
+                            src={`${directVid}#t=1.5`}
+                            preload="metadata"
+                            muted
+                            playsInline
+                            className="h-12 w-20 rounded-lg border border-slate-800 bg-slate-950 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-20 items-center justify-center rounded-lg border border-slate-800 bg-slate-950 text-[10px] text-slate-500">
+                            No Thumb
+                          </div>
+                        )}
                       </td>
                       <td className="max-w-[220px] px-4 py-3">
                         <div className="truncate font-medium text-slate-200">{item.title}</div>
@@ -548,6 +616,34 @@ export function DashboardView({
             </tbody>
           </table>
         </div>
+
+        {pageSize !== 'all' && queue.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 bg-[#0b1120] px-4 py-3 text-xs sm:px-5">
+            <span className="text-slate-400">
+              Page <strong className="text-white">{currentPage}</strong> of{' '}
+              <strong className="text-white">{totalPages}</strong> • Total{' '}
+              <strong className="text-white">{queue.length}</strong> videos
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-white transition hover:bg-slate-700 disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-white transition hover:bg-slate-700 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Add Website Modal */}

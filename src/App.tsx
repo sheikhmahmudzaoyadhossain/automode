@@ -129,11 +129,27 @@ export function App() {
     setTimeout(() => setToast(null), 4500);
   };
 
+  const fetchAllQueueItems = useCallback(async (): Promise<AutomationQueueItem[]> => {
+    const all: AutomationQueueItem[] = [];
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await supabase
+        .from('automation_queue')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(from, from + pageSize - 1);
+      if (error || !data || data.length === 0) break;
+      all.push(...(data as AutomationQueueItem[]));
+      if (data.length < pageSize) break;
+    }
+    return all;
+  }, []);
+
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    const [srcRes, qRes, setRes, logRes, fbRes, igRes, delRes, safePhotosRes] = await Promise.all([
+    const [srcRes, allQueue, setRes, logRes, fbRes, igRes, delRes, safePhotosRes] = await Promise.all([
       supabase.from('automation_sources').select('*').order('created_at', { ascending: true }),
-      supabase.from('automation_queue').select('*').order('created_at', { ascending: false }).limit(200),
+      fetchAllQueueItems(),
       supabase.from('automation_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(60),
       supabase.from('fb_reels_history').select('*').order('created_at', { ascending: false }).limit(50),
@@ -147,7 +163,7 @@ export function App() {
       supabase.from('safe_photos_sync').select('*').order('filename', { ascending: true }).limit(250),
     ]);
     if (srcRes.data) setSources(srcRes.data as AutomationSource[]);
-    if (qRes.data) setQueue(qRes.data as AutomationQueueItem[]);
+    setQueue(allQueue);
     if (fbRes.data) setFbReelsHistory(fbRes.data as FbReelHistoryItem[]);
     if (igRes.data) setIgReelsHistory(igRes.data as IgReelHistoryItem[]);
     if (delRes.data) setReelDeleteQueue(delRes.data as ReelDeleteQueueItem[]);
@@ -173,7 +189,7 @@ export function App() {
       setSettings(loaded);
     }
     if (logRes.data) setLogs(logRes.data as AutomationLog[]);
-  }, [session]);
+  }, [session, fetchAllQueueItems]);
 
   useEffect(() => {
     if (!session) return;

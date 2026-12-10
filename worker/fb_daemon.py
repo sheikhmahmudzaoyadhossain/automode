@@ -204,6 +204,15 @@ async def daemon_loop():
             except Exception as del_exc:
                 log.warning("Delete queue check/run warning: %s", del_exc)
 
+            try:
+                missing_thumbs = sb_fetch(
+                    "automation_queue?or=(thumbnail_url.is.null,thumbnail_url.eq.)&select=id&limit=1"
+                ) or []
+                if missing_thumbs:
+                    await _run_worker_script("video_thumb_gen.py")
+            except Exception as thumb_exc:
+                log.warning("Video thumbnail check/run warning: %s", thumb_exc)
+
         except Exception as poll_exc:
             log.warning("Poll error: %s", poll_exc)
 
