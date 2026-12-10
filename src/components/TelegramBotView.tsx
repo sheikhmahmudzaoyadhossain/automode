@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Save, Send } from 'lucide-react';
+import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Plus, Save, Send, X } from 'lucide-react';
 import type { AutomationQueueItem, AutomationSettings } from '../types/automation';
 import { StageToggle } from './StageToggle';
 
@@ -10,7 +10,7 @@ interface TelegramBotViewProps {
     botToken: string,
     chatId: string,
     delaySeconds: number,
-    adminUsername: string
+    adminUsernames: string[]
   ) => Promise<void>;
   onTestPost: () => Promise<void>;
   onToggleAutoTelegram: () => Promise<void>;
@@ -30,9 +30,21 @@ export function TelegramBotView({
   const [delaySeconds, setDelaySeconds] = useState(
     String(settings?.telegram_delay_seconds ?? 3.5)
   );
-  const [adminUsername, setAdminUsername] = useState(
-    settings?.telegram_admin_username || 'aotoadder'
-  );
+  const [adminUsernames, setAdminUsernames] = useState<string[]>(() => {
+    const rawList = Array.isArray(settings?.telegram_admin_usernames)
+      ? settings.telegram_admin_usernames
+      : [];
+    const cleaned = rawList
+      .map((u) => String(u).trim().replace(/^@+/, '').toLowerCase())
+      .filter(Boolean);
+    if (cleaned.length > 0) return Array.from(new Set(cleaned));
+    const single = (settings?.telegram_admin_username || 'aotoadder')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase();
+    return single ? [single] : ['aotoadder'];
+  });
+  const [newAdminInput, setNewAdminInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
@@ -49,10 +61,46 @@ export function TelegramBotView({
         botToken.trim(),
         chatId.trim(),
         Number(delaySeconds) || 3.5,
-        adminUsername.trim().replace(/^@+/, '').toLowerCase() || 'aotoadder'
+        adminUsernames.length > 0 ? adminUsernames : ['aotoadder']
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddAdmin = async () => {
+    const normalized = newAdminInput.trim().replace(/^@+/, '').toLowerCase();
+    if (!normalized) return;
+    if (adminUsernames.includes(normalized)) {
+      setNewAdminInput('');
+      return;
+    }
+    const nextList = [...adminUsernames, normalized];
+    setAdminUsernames(nextList);
+    setNewAdminInput('');
+    await onSaveTelegram(
+      botToken.trim(),
+      chatId.trim(),
+      Number(delaySeconds) || 3.5,
+      nextList
+    );
+  };
+
+  const handleRemoveAdmin = async (username: string) => {
+    const nextList = adminUsernames.filter((u) => u !== username);
+    setAdminUsernames(nextList);
+    await onSaveTelegram(
+      botToken.trim(),
+      chatId.trim(),
+      Number(delaySeconds) || 3.5,
+      nextList
+    );
+  };
+
+  const handleAdminKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void handleAddAdmin();
     }
   };
 
@@ -142,18 +190,46 @@ export function TelegramBotView({
 
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-300">
-              Authorized Inbox Admin Username (without @)
+              Authorized Inbox Admin Usernames
             </label>
-            <input
-              type="text"
-              required
-              value={adminUsername}
-              onChange={(e) => setAdminUsername(e.target.value)}
-              placeholder="aotoadder"
-              className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
-            />
-            <p className="mt-1 text-[11px] text-slate-500">
-              Only <code className="text-emerald-300">@{adminUsername.replace(/^@+/, '') || 'aotoadder'}</code> can send videos or multi-part albums directly to the bot inbox.
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={newAdminInput}
+                onChange={(e) => setNewAdminInput(e.target.value)}
+                onKeyDown={handleAdminKeyDown}
+                placeholder="Add username (e.g. @aotoadder)"
+                className="flex-1 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => void handleAddAdmin()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add User
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {adminUsernames.map((u) => (
+                <span
+                  key={u}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-300"
+                >
+                  @{u}
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveAdmin(u)}
+                    title={`Remove @${u}`}
+                    className="rounded-full p-0.5 text-emerald-400 hover:bg-emerald-500/20 hover:text-rose-300"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Only the approved usernames above can send videos or albums to the bot inbox; any other sender is ignored.
             </p>
           </div>
         </div>

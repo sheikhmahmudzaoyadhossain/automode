@@ -119,7 +119,17 @@ async def poll_telegram_inbox() -> int:
     if not bot_token:
         return 0
 
-    admin_user = (settings.get("telegram_admin_username") or "aotoadder").strip().lstrip("@").lower()
+    raw_admins = settings.get("telegram_admin_usernames")
+    allowed_admins: set[str] = set()
+    if isinstance(raw_admins, list):
+        for u in raw_admins:
+            cleaned = str(u).strip().lstrip("@").lower()
+            if cleaned:
+                allowed_admins.add(cleaned)
+    if not allowed_admins:
+        fallback_admin = (settings.get("telegram_admin_username") or "aotoadder").strip().lstrip("@").lower()
+        if fallback_admin:
+            allowed_admins.add(fallback_admin)
     offset = _load_offset(settings)
 
     res = _tg_api(
@@ -153,29 +163,30 @@ async def poll_telegram_inbox() -> int:
         media = _extract_media_from_msg(msg)
         if not media:
             continue
-        if sender != admin_user:
+        if not sender or sender not in allowed_admins:
             _tg_log(
                 "warn",
-                f"Ignored Telegram inbox media from unauthorized sender @{sender or 'unknown'} (only @{admin_user} allowed).",
+                f"Ignored Telegram inbox media from unauthorized sender @{sender or 'unknown'} (allowed: {', '.join('@' + a for a in sorted(allowed_admins))}).",
             )
             continue
-        authorized_items.append(media)
+        authorized_items.append({"media": media, "sender": sender})
 
     if not authorized_items:
         _save_offset(max_update_id + 1)
         return 0
 
     # Sort strictly by message_id so Part 1, Part 2, Part 3... order is preserved
-    authorized_items.sort(key=lambda m: int(m["message_id"] or 0))
+    authorized_items.sort(key=lambda item: int(item["media"]["message_id"] or 0))
 
     # Group by media_group_id, or consecutive messages within 3 seconds from same chat
     batches: list[list[dict]] = []
-    for item in authorized_items:
+    for entry in authorized_items:
+        item = entry["media"]
         if not batches:
-            batches.append([item])
+            batches.append([entry])
             continue
         prev_batch = batches[-1]
-        prev = prev_batch[-1]
+        prev = prev_batch[-1]["media"]
         same_group = bool(item["media_group_id"] and item["media_group_id"] == prev["media_group_id"])
         close_in_time = (
             not item["media_group_id"]
@@ -184,14 +195,16 @@ async def poll_telegram_inbox() -> int:
             and abs(item["date"] - prev["date"]) <= 3
         )
         if same_group or close_in_time:
-            prev_batch.append(item)
+            prev_batch.append(entry)
         else:
-            batches.append([item])
+            batches.append([entry])
 
     use_r2 = bool(settings.get("r2_enabled") and settings.get("r2_endpoint"))
     queued_count = 0
 
-    for batch in batches:
+    for raw_batch in batches:
+        sender_name = raw_batch[0]["sender"]
+        batch = [e["media"] for e in raw_batch]
         first_msg_id = batch[0]["message_id"]
         chat_id = batch[0]["chat_id"]
         caption = next((m["caption"] for m in batch if m["caption"]), "")
@@ -289,7 +302,7 @@ async def poll_telegram_inbox() -> int:
             queued_count += 1
             _tg_log(
                 "success",
-                f"Telegram Inbox (@{admin_user}): queued '{title[:80]}' with {len(parts)} part(s) (Part 1..Part {len(parts)}).",
+                f"Telegram Inbox (@{sender_name}): queued '{title[:80]}' with {len(parts)} part(s) (Part 1..Part {len(parts)}).",
             )
             if chat_id:
                 try:

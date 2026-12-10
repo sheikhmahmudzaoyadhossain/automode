@@ -106,6 +106,7 @@ alter table public.automation_settings add column if not exists worker_heartbeat
 alter table public.automation_settings add column if not exists reels_history_sync_requested boolean not null default false;
 alter table public.automation_settings add column if not exists social_media_master_enabled boolean not null default true;
 alter table public.automation_settings add column if not exists telegram_admin_username text not null default 'aotoadder';
+alter table public.automation_settings add column if not exists telegram_admin_usernames jsonb not null default '["aotoadder"]'::jsonb;
 alter table public.automation_settings add column if not exists telegram_update_offset bigint not null default 0;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
