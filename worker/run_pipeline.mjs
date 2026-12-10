@@ -140,7 +140,7 @@ function slugify(text) {
 }
 
 function isDirectVideo(url) {
-  const clean = url.toLowerCase().split('?')[0].split('#')[0];
+  const clean = url.toLowerCase().split('?')[0].split('#')[0].replace(/\/+$/, '');
   return /\.(mp4|m3u8|webm|mov|mkv|avi)$/i.test(clean);
 }
 

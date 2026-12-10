@@ -46,7 +46,7 @@ export function isImageUrl(url) {
 }
 
 function isDirectVideo(url) {
-  const clean = url.trim().toLowerCase().split('?')[0].split('#')[0];
+  const clean = url.trim().toLowerCase().split('?')[0].split('#')[0].replace(/\/+$/, '');
   return /\.(mp4|m3u8|webm|mov|mkv|avi)$/i.test(clean);
 }
 
@@ -159,11 +159,14 @@ export function extractVideosFromFragment(html, baseUrl) {
   }
   for (const m of html.matchAll(/(https?:\/\/www\.blogger\.com\/video\.g\?token=[^\s"'<>\\]+)/gi)) add(m[1]);
   for (const m of html.matchAll(/"(?:contentUrl|embedUrl)"\s*:\s*"([^"]+)"/gi)) add(m[1]);
-  for (const m of html.matchAll(/<a[^>]+href=["']([^"']+\.(?:mp4|m3u8|webm)(?:\?[^"']*)?)["']/gi)) {
+  for (const m of html.matchAll(/<a[^>]+href=["']([^"']+\.(?:mp4|m3u8|webm)(?:\/)?(?:\?[^"']*)?)["']/gi)) {
     if (!/trailer/i.test(m[1])) add(m[1]);
   }
-  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>\\]*)?)/gi)) {
-    if (!/trailer/i.test(m[1])) add(m[1]);
+  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\/)?(?:\?[^\s"'<>\\]*)?)/gi)) {
+    if (!/trailer|preview/i.test(m[1])) add(m[1]);
+  }
+  for (const m of html.matchAll(/(?:video_url|video_alt_url|file|src)\s*[:=]\s*["'](https?:\/\/[^"']+\.(?:mp4|m3u8|webm)[^"']*)["']/gi)) {
+    if (!/trailer|preview/i.test(m[1])) add(m[1]);
   }
   return Array.from(found.values());
 }
@@ -219,10 +222,8 @@ export function extractPostMedia(
     (img) => !/\/thumbnails\/|_thumb_\d+\./i.test(img)
   );
   const thumbnail_url = rawThumb && !isBadImage(rawThumb) ? rawThumb : contentImages[0] || '';
-  const allParts = [...videos, ...contentImages];
-  if (allParts.length === 0) return null;
-  if (!thumbnail_url && videos.length === 0) return null;
-  return { source_post_url: postUrl, title, thumbnail_url, video_parts: allParts };
+  if (videos.length === 0) return null;
+  return { source_post_url: postUrl, title, thumbnail_url, video_parts: videos };
 }
 
 export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 50) {
@@ -372,7 +373,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
       const u = new URL(resolved);
       if (u.origin !== origin || u.pathname === '/' || u.pathname === '') continue;
       if (u.search.includes('actors=') || u.search.includes('tag=')) continue;
-      if (/\/(?:category|tag|page|wp-login|admin|contact|privacy|terms|dmca)\b/i.test(u.pathname)) continue;
+      if (/\/(?:category|categories|tag|tags|page|wp-login|admin|contact|privacy|terms|dmca|top-rated|most-popular|latest-updates|rss)\b/i.test(u.pathname)) continue;
       const hasImgOrVid = /<(?:img|video|source)\b/i.test(inner);
       const looksLikeVideoSlug = /\/(?:video|watch|post|mms|clip|v)\b|[a-z0-9]+-[a-z0-9-]+/i.test(u.pathname);
       if (!hasImgOrVid && !looksLikeVideoSlug) continue;

@@ -206,7 +206,7 @@ async def daemon_loop():
 
             try:
                 missing_thumbs = sb_fetch(
-                    "automation_queue?or=(thumbnail_url.is.null,thumbnail_url.eq.)&select=id&limit=1"
+                    "automation_queue?or=(thumbnail_url.is.null,thumbnail_url.eq.,thumbnail_url.ilike.*preview.mp4.jpg*)&select=id&limit=1"
                 ) or []
                 if missing_thumbs:
                     await _run_worker_script("video_thumb_gen.py")

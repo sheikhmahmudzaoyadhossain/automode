@@ -361,7 +361,7 @@ export function DashboardView({
             visibleQueue.map((item) => {
               const badge = getOverallStatus(item, settings);
               const busy = busyItemId === item.id;
-              const directVid = (item.video_parts || []).find((p) => /\.(mp4|webm|mov)(\?|$)/i.test(p));
+              const directVid = (item.video_parts || []).find((p) => /\.(mp4|webm|mov)(\/|\?|$)/i.test(p));
               return (
                 <div key={item.id} className="space-y-3 p-4">
                   <div className="flex items-start gap-3">
@@ -502,7 +502,7 @@ export function DashboardView({
                 visibleQueue.map((item) => {
                   const badge = getOverallStatus(item, settings);
                   const busy = busyItemId === item.id;
-                  const directVid = (item.video_parts || []).find((p) => /\.(mp4|webm|mov)(\?|$)/i.test(p));
+                  const directVid = (item.video_parts || []).find((p) => /\.(mp4|webm|mov)(\/|\?|$)/i.test(p));
                   return (
                     <tr key={item.id} className="transition hover:bg-slate-800/25">
                       <td className="px-4 py-3">

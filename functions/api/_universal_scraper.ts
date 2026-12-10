@@ -53,7 +53,7 @@ export function isImageUrl(url: string): boolean {
 }
 
 function isDirectVideo(url: string): boolean {
-  const clean = url.trim().toLowerCase().split('?')[0].split('#')[0];
+  const clean = url.trim().toLowerCase().split('?')[0].split('#')[0].replace(/\/+$/, '');
   return /\.(mp4|m3u8|webm|mov|mkv|avi)$/i.test(clean);
 }
 
@@ -188,11 +188,14 @@ export function extractVideosFromFragment(html: string, baseUrl: string): string
   for (const m of html.matchAll(/"(?:contentUrl|embedUrl)"\s*:\s*"([^"]+)"/gi)) {
     add(m[1]);
   }
-  for (const m of html.matchAll(/<a[^>]+href=["']([^"']+\.(?:mp4|m3u8|webm)(?:\?[^"']*)?)["']/gi)) {
+  for (const m of html.matchAll(/<a[^>]+href=["']([^"']+\.(?:mp4|m3u8|webm)(?:\/)?(?:\?[^"']*)?)["']/gi)) {
     if (!/trailer/i.test(m[1])) add(m[1]);
   }
-  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>\\]*)?)/gi)) {
-    if (!/trailer/i.test(m[1])) add(m[1]);
+  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm)(?:\/)?(?:\?[^\s"'<>\\]*)?)/gi)) {
+    if (!/trailer|preview/i.test(m[1])) add(m[1]);
+  }
+  for (const m of html.matchAll(/(?:video_url|video_alt_url|file|src)\s*[:=]\s*["'](https?:\/\/[^"']+\.(?:mp4|m3u8|webm)[^"']*)["']/gi)) {
+    if (!/trailer|preview/i.test(m[1])) add(m[1]);
   }
   return Array.from(found.values());
 }
@@ -270,11 +273,8 @@ export function extractPostMedia(
   const thumbnail_url =
     rawThumb && !isBadImage(rawThumb) ? rawThumb : contentImages[0] || '';
 
-  const allParts = [...videos, ...contentImages];
-  if (allParts.length === 0) {
-    return null;
-  }
-  if (!thumbnail_url && videos.length === 0) {
+  // Require at least one actual playable video/embed URL (never queue category/static images alone)
+  if (videos.length === 0) {
     return null;
   }
 
@@ -282,7 +282,7 @@ export function extractPostMedia(
     source_post_url: postUrl,
     title,
     thumbnail_url,
-    video_parts: allParts,
+    video_parts: videos,
   };
 }
 
@@ -563,7 +563,7 @@ export async function scrapeUniversalSource(
       if (u.origin !== origin) continue;
       if (u.pathname === '/' || u.pathname === '') continue;
       if (u.search.includes('actors=') || u.search.includes('tag=')) continue;
-      if (/\/(?:category|tag|page|wp-login|admin|contact|privacy|terms|dmca)\b/i.test(u.pathname)) {
+      if (/\/(?:category|categories|tag|tags|page|wp-login|admin|contact|privacy|terms|dmca|top-rated|most-popular|latest-updates|rss)\b/i.test(u.pathname)) {
         continue;
       }
       const hasImgOrVid = /<(?:img|video|source)\b/i.test(inner);
