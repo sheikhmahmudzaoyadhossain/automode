@@ -250,7 +250,7 @@ export function TelegramBotView({
           <div className="space-y-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-3.5">
             <div className="font-bold text-emerald-300">1. Send Buffered Media Blocks</div>
             <p className="leading-relaxed text-slate-400">
-              Approved admins can send a custom thumbnail photo, title text, and 1 or more videos (queued in order as <code className="text-slate-200">Part 1</code>, <code className="text-slate-200">Part 2</code>...). Separate multiple videos in one batch with <code className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-300">...</code> on its own message.
+              Approved admins can send a custom thumbnail photo (with optional caption), a standalone title message, and 1 or more videos (queued in order as <code className="text-slate-200">Part 1</code>, <code className="text-slate-200">Part 2</code>...). Captions on forwarded/video messages are ignored; titles come strictly from the custom thumbnail caption or standalone text in the block. Separate multiple blocks with <code className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-300">...</code> on its own message.
             </p>
           </div>
           <div className="space-y-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-3.5">

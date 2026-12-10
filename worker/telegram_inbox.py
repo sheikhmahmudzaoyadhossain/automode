@@ -255,18 +255,27 @@ async def _process_upload_blocks(
         if not video_items and not photo_items:
             continue
 
-        text_parts = [
-            t for m in fresh_items
-            for t in (m.get("text") or "", m.get("caption") or "")
-            if t.strip() and t.strip() != "..."
+        # Ignore captions on video/forwarded video messages; use only custom thumbnail caption or standalone text
+        photo_captions = [
+            (m.get("caption") or "").strip()
+            for m in photo_items
+            if (m.get("caption") or "").strip()
         ]
-        first_vname = next((m.get("video_name") for m in video_items if m.get("video_name")), "")
+        standalone_texts = [
+            (m.get("text") or "").strip()
+            for m in fresh_items
+            if not m.get("video_file_id")
+            and not m.get("photo_file_id")
+            and (m.get("text") or "").strip()
+            and (m.get("text") or "").strip() != "..."
+            and not (m.get("text") or "").strip().startswith("/")
+        ]
+        title_parts = photo_captions if photo_captions else standalone_texts
+        part_count = len(video_items) or len(photo_items)
         default_title = (
-            Path(first_vname).stem.replace("_", " ").strip()
-            if first_vname
-            else f"Telegram Inbox Video ({len(video_items) or len(photo_items)} Part{'s' if len(video_items) > 1 else ''})"
+            f"Video Part 1-{part_count}" if part_count > 1 else "Telegram Upload"
         )
-        title = " — ".join(dict.fromkeys(text_parts))[:200] if text_parts else default_title[:200]
+        title = " — ".join(dict.fromkeys(title_parts))[:200] if title_parts else default_title
 
         file_uids = sorted(
             [m.get("video_unique_id") or str(m["message_id"]) for m in video_items]
