@@ -207,7 +207,7 @@ function slugify(text: string): string {
 }
 
 function isDirectVideo(url: string): boolean {
-  const clean = url.toLowerCase().split('?')[0].split('#')[0];
+  const clean = url.toLowerCase().split('?')[0].split('#')[0].replace(/\/+$/, '');
   return /\.(mp4|m3u8|webm|mov|mkv|avi)$/i.test(clean);
 }
 
@@ -297,16 +297,30 @@ export async function scrapeSource(
   }
 
   try {
-    const [queueRows, historyRows] = await Promise.all([
-      sbFetch<{ source_post_url: string }[]>(env, 'automation_queue?select=source_post_url'),
-      sbFetch<{ source_post_url: string }[]>(env, 'scraped_history?select=source_post_url'),
-    ]);
-    const existingUrls = skipDuplicates
-      ? new Set([
-          ...queueRows.map((r) => r.source_post_url),
-          ...historyRows.map((r) => r.source_post_url),
+    const fetchAllUrls = async (table: string): Promise<string[]> => {
+      const urls: string[] = [];
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const rows = await sbFetch<{ source_post_url: string }[]>(
+          env,
+          `${table}?select=source_post_url&limit=${pageSize}&offset=${offset}`
+        );
+        if (!rows || rows.length === 0) break;
+        for (const r of rows) {
+          if (r.source_post_url) urls.push(r.source_post_url);
+        }
+        if (rows.length < pageSize) break;
+      }
+      return urls;
+    };
+
+    const [queueUrls, historyUrls] = skipDuplicates
+      ? await Promise.all([
+          fetchAllUrls('automation_queue'),
+          fetchAllUrls('scraped_history'),
         ])
-      : new Set<string>();
+      : [[], []];
+    const existingUrls = new Set<string>([...queueUrls, ...historyUrls]);
 
     const counter: SubrequestCounter = { count: 2, limit: 20 };
     const result = await scrapeUniversalSource(source.url, existingUrls, 2, counter);

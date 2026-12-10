@@ -491,9 +491,16 @@ export function App() {
   const handleDeleteQueueItem = async (queueId: string) => {
     setBusyItemId(queueId);
     try {
-      await callApi('/api/delete-item', { queueId });
+      const res = await callApi<{
+        ok: boolean;
+        websiteDeleted?: boolean;
+        telegramDeleted?: boolean;
+      }>('/api/delete-item', { queueId });
       await refreshAll();
-      showToast('Deleted item (and R2 media if present).', 'info');
+      const parts = ['Queue'];
+      if (res.websiteDeleted) parts.push('Website');
+      if (res.telegramDeleted) parts.push('Telegram');
+      showToast(`Deleted from ${parts.join(', ')} (re-scan enabled).`, 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {

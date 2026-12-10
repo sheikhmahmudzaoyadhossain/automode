@@ -202,16 +202,27 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
   }
 
   try {
-    const [queueRows, historyRows] = await Promise.all([
-      sbFetch('automation_queue?select=source_post_url'),
-      sbFetch('scraped_history?select=source_post_url'),
-    ]);
-    const existingUrls = skipDuplicates
-      ? new Set([
-          ...queueRows.map((r) => r.source_post_url),
-          ...historyRows.map((r) => r.source_post_url),
+    const fetchAllUrls = async (table) => {
+      const urls = [];
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const rows = await sbFetch(`${table}?select=source_post_url&limit=${pageSize}&offset=${offset}`);
+        if (!rows || rows.length === 0) break;
+        for (const r of rows) {
+          if (r.source_post_url) urls.push(r.source_post_url);
+        }
+        if (rows.length < pageSize) break;
+      }
+      return urls;
+    };
+
+    const [queueUrls, historyUrls] = skipDuplicates
+      ? await Promise.all([
+          fetchAllUrls('automation_queue'),
+          fetchAllUrls('scraped_history'),
         ])
-      : new Set();
+      : [[], []];
+    const existingUrls = new Set([...queueUrls, ...historyUrls]);
 
     const result = await scrapeUniversalSource(source.url, existingUrls, 15);
     const skipped = result.skipped;
