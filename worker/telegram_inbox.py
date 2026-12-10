@@ -1,10 +1,17 @@
 """
-Telegram Bot Inbox Video/Media Collector for AutoMode
-Polls Telegram Bot `getUpdates`, accepts media ONLY from authorized admin `@aotoadder`
-(configurable via `automation_settings.telegram_admin_username`, case-insensitive),
-groups `media_group_id` albums and consecutive items within a 3-second batch window,
-preserves Part 1, Part 2, Part 3... ordering, generates frame thumbnails via FFmpeg when
-no photo is attached, and inserts into `automation_queue`.
+Telegram Bot Inbox Collector for AutoMode (Multi-Admin, Buffered /upload, '...' Block Parser)
+Workflow:
+  1. Reads approved admin usernames from `automation_settings.telegram_admin_usernames`
+     (falling back to `telegram_admin_username` / 'aotoadder'). Ignores unauthorized senders.
+  2. Buffers incoming videos, custom thumbnail photos, title/caption text, and '...'
+     separator messages persistently in `worker/.tg_inbox_state.json` WITHOUT queuing yet.
+  3. Supports commands from approved admins:
+     - `/status`: Reports pending buffered messages and '...' blocks.
+     - `/clear`: Clears pending un-queued buffered items.
+     - `/upload` or `/push`: Splits buffered messages into blocks by '...', extracts custom
+       thumbnail + title + Part 1..N videos, strictly skips duplicates (message_id /
+       file_unique_id / block hash), uploads to R2 (or FFmpeg frame fallback), and inserts
+       into `automation_queue`.
 """
 import asyncio
 import base64
@@ -29,6 +36,7 @@ from fb_page_photo_scraper import sb_fetch, upload_bytes_to_r2
 from video_thumb_gen import extract_video_frame
 
 OFFSET_FILE = WORKER_DIR / ".tg_offset.txt"
+STATE_FILE = WORKER_DIR / ".tg_inbox_state.json"
 
 
 def _tg_log(level: str, message: str) -> None:
@@ -50,6 +58,15 @@ def _tg_api(bot_token: str, method: str, params: dict | None = None) -> dict:
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _reply_tg(bot_token: str, chat_id: int | str | None, text: str) -> None:
+    if not chat_id:
+        return
+    try:
+        _tg_api(bot_token, "sendMessage", {"chat_id": chat_id, "text": text})
+    except Exception:
+        pass
 
 
 def _download_tg_file(bot_token: str, file_id: str) -> tuple[bytes, str, str]:
@@ -86,7 +103,62 @@ def _save_offset(offset: int) -> None:
         pass
 
 
-def _extract_media_from_msg(msg: dict) -> dict | None:
+def _load_state() -> dict:
+    default_state = {
+        "buffer": [],
+        "processed_msg_ids": [],
+        "processed_file_ids": [],
+        "processed_block_hashes": [],
+    }
+    if not STATE_FILE.exists():
+        return default_state
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default_state
+        return {
+            "buffer": list(data.get("buffer") or []),
+            "processed_msg_ids": list(data.get("processed_msg_ids") or []),
+            "processed_file_ids": list(data.get("processed_file_ids") or []),
+            "processed_block_hashes": list(data.get("processed_block_hashes") or []),
+        }
+    except Exception:
+        return default_state
+
+
+def _save_state(state: dict) -> None:
+    trimmed = {
+        "buffer": state.get("buffer", []),
+        "processed_msg_ids": list(state.get("processed_msg_ids", []))[-2000:],
+        "processed_file_ids": list(state.get("processed_file_ids", []))[-2000:],
+        "processed_block_hashes": list(state.get("processed_block_hashes", []))[-2000:],
+    }
+    STATE_FILE.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _parse_allowed_admins(settings: dict) -> set[str]:
+    raw_admins = settings.get("telegram_admin_usernames")
+    allowed: set[str] = set()
+    if isinstance(raw_admins, list):
+        for u in raw_admins:
+            cleaned = str(u).strip().lstrip("@").lower()
+            if cleaned:
+                allowed.add(cleaned)
+    if not allowed:
+        fallback = (settings.get("telegram_admin_username") or "aotoadder").strip().lstrip("@").lower()
+        if fallback:
+            allowed.add(fallback)
+    return allowed
+
+
+def _normalize_msg(msg: dict, sender: str) -> dict | None:
+    msg_id = msg.get("message_id")
+    if msg_id is None:
+        return None
+    chat_id = (msg.get("chat") or {}).get("id")
+    text = (msg.get("text") or "").strip()
+    caption = (msg.get("caption") or "").strip()
+
     vid = msg.get("video") or msg.get("animation")
     doc = msg.get("document")
     if not vid and doc and str(doc.get("mime_type") or "").lower().startswith("video/"):
@@ -94,173 +166,189 @@ def _extract_media_from_msg(msg: dict) -> dict | None:
 
     photos = msg.get("photo") or []
     best_photo = photos[-1] if isinstance(photos, list) and photos else None
-    if not vid and not best_photo:
+
+    if not text and not caption and not vid and not best_photo:
         return None
 
     thumb_obj = (vid or {}).get("thumbnail") or (vid or {}).get("thumb")
     return {
-        "message_id": msg.get("message_id"),
-        "chat_id": (msg.get("chat") or {}).get("id"),
-        "date": int(msg.get("date") or 0),
-        "media_group_id": str(msg.get("media_group_id") or ""),
-        "caption": (msg.get("caption") or msg.get("text") or "").strip(),
+        "message_id": int(msg_id),
+        "chat_id": chat_id,
+        "sender": sender,
+        "text": text,
+        "caption": caption,
         "video_file_id": (vid or {}).get("file_id"),
+        "video_unique_id": (vid or {}).get("file_unique_id") or "",
         "video_name": (vid or {}).get("file_name") or "",
         "video_mime": (vid or {}).get("mime_type") or "video/mp4",
         "video_thumb_file_id": (thumb_obj or {}).get("file_id"),
         "photo_file_id": (best_photo or {}).get("file_id"),
+        "photo_unique_id": (best_photo or {}).get("file_unique_id") or "",
     }
 
 
-async def poll_telegram_inbox() -> int:
-    rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
-    settings = rows[0] if rows else {}
-    bot_token = (settings.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    if not bot_token:
+def _split_into_blocks(items: list[dict]) -> list[list[dict]]:
+    """Split sorted buffered items into blocks separated by '...' messages."""
+    blocks: list[list[dict]] = []
+    current: list[dict] = []
+    for item in items:
+        if item.get("text", "").strip() == "...":
+            if current:
+                blocks.append(current)
+                current = []
+            continue
+        current.append(item)
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+async def _process_upload_blocks(
+    bot_token: str,
+    settings: dict,
+    state: dict,
+    up_to_msg_id: int | None,
+    reply_chat_id: int | str | None,
+    admin_sender: str,
+) -> int:
+    buffered = sorted(state["buffer"], key=lambda m: int(m["message_id"]))
+    if up_to_msg_id is not None:
+        to_process = [m for m in buffered if int(m["message_id"]) < up_to_msg_id]
+        remaining = [m for m in buffered if int(m["message_id"]) >= up_to_msg_id]
+    else:
+        to_process = buffered
+        remaining = []
+
+    if not to_process:
+        _reply_tg(bot_token, reply_chat_id, "No pending buffered items to upload. Send videos/photos/titles (separated by '...'), then send /upload.")
         return 0
 
-    raw_admins = settings.get("telegram_admin_usernames")
-    allowed_admins: set[str] = set()
-    if isinstance(raw_admins, list):
-        for u in raw_admins:
-            cleaned = str(u).strip().lstrip("@").lower()
-            if cleaned:
-                allowed_admins.add(cleaned)
-    if not allowed_admins:
-        fallback_admin = (settings.get("telegram_admin_username") or "aotoadder").strip().lstrip("@").lower()
-        if fallback_admin:
-            allowed_admins.add(fallback_admin)
-    offset = _load_offset(settings)
-
-    res = _tg_api(
-        bot_token,
-        "getUpdates",
-        {"offset": offset, "timeout": 1, "allowed_updates": ["message"]},
-    )
-    updates = res.get("result") or []
-    if not updates:
-        return 0
-
-    # Wait 3 seconds if any media update arrived so full albums / multi-part batches settle
-    has_media = any(_extract_media_from_msg(u.get("message") or {}) for u in updates)
-    if has_media:
-        await asyncio.sleep(3.0)
-        res2 = _tg_api(
-            bot_token,
-            "getUpdates",
-            {"offset": offset, "timeout": 1, "allowed_updates": ["message"]},
-        )
-        updates = res2.get("result") or updates
-
-    max_update_id = max(int(u["update_id"]) for u in updates)
-    authorized_items: list[dict] = []
-
-    for u in updates:
-        msg = u.get("message") or {}
-        if not msg:
-            continue
-        sender = ((msg.get("from") or {}).get("username") or "").strip().lstrip("@").lower()
-        media = _extract_media_from_msg(msg)
-        if not media:
-            continue
-        if not sender or sender not in allowed_admins:
-            _tg_log(
-                "warn",
-                f"Ignored Telegram inbox media from unauthorized sender @{sender or 'unknown'} (allowed: {', '.join('@' + a for a in sorted(allowed_admins))}).",
-            )
-            continue
-        authorized_items.append({"media": media, "sender": sender})
-
-    if not authorized_items:
-        _save_offset(max_update_id + 1)
-        return 0
-
-    # Sort strictly by message_id so Part 1, Part 2, Part 3... order is preserved
-    authorized_items.sort(key=lambda item: int(item["media"]["message_id"] or 0))
-
-    # Group by media_group_id, or consecutive messages within 3 seconds from same chat
-    batches: list[list[dict]] = []
-    for entry in authorized_items:
-        item = entry["media"]
-        if not batches:
-            batches.append([entry])
-            continue
-        prev_batch = batches[-1]
-        prev = prev_batch[-1]["media"]
-        same_group = bool(item["media_group_id"] and item["media_group_id"] == prev["media_group_id"])
-        close_in_time = (
-            not item["media_group_id"]
-            and not prev["media_group_id"]
-            and item["chat_id"] == prev["chat_id"]
-            and abs(item["date"] - prev["date"]) <= 3
-        )
-        if same_group or close_in_time:
-            prev_batch.append(entry)
-        else:
-            batches.append([entry])
+    blocks = _split_into_blocks(to_process)
+    processed_msgs = set(int(x) for x in state["processed_msg_ids"])
+    processed_files = set(str(x) for x in state["processed_file_ids"])
+    processed_hashes = set(str(x) for x in state["processed_block_hashes"])
 
     use_r2 = bool(settings.get("r2_enabled") and settings.get("r2_endpoint"))
     queued_count = 0
+    skipped_dups = 0
 
-    for raw_batch in batches:
-        sender_name = raw_batch[0]["sender"]
-        batch = [e["media"] for e in raw_batch]
-        first_msg_id = batch[0]["message_id"]
-        chat_id = batch[0]["chat_id"]
-        caption = next((m["caption"] for m in batch if m["caption"]), "")
-        first_vname = next((m["video_name"] for m in batch if m["video_name"]), "")
+    for block in blocks:
+        # Filter out any message or media file already processed in a previous /upload
+        fresh_items: list[dict] = []
+        block_has_dup = False
+        for m in block:
+            mid = int(m["message_id"])
+            vuid = m.get("video_unique_id") or ""
+            puid = m.get("photo_unique_id") or ""
+            if mid in processed_msgs or (vuid and vuid in processed_files) or (puid and puid in processed_files):
+                block_has_dup = True
+                continue
+            fresh_items.append(m)
 
-        video_urls: list[str] = []
-        photo_urls: list[str] = []
+        if not fresh_items:
+            if block_has_dup:
+                skipped_dups += 1
+            continue
+
+        video_items = [m for m in fresh_items if m.get("video_file_id")]
+        photo_items = [m for m in fresh_items if m.get("photo_file_id")]
+        if not video_items and not photo_items:
+            continue
+
+        text_parts = [
+            t for m in fresh_items
+            for t in (m.get("text") or "", m.get("caption") or "")
+            if t.strip() and t.strip() != "..."
+        ]
+        first_vname = next((m.get("video_name") for m in video_items if m.get("video_name")), "")
+        default_title = (
+            Path(first_vname).stem.replace("_", " ").strip()
+            if first_vname
+            else f"Telegram Inbox Video ({len(video_items) or len(photo_items)} Part{'s' if len(video_items) > 1 else ''})"
+        )
+        title = " — ".join(dict.fromkeys(text_parts))[:200] if text_parts else default_title[:200]
+
+        file_uids = sorted(
+            [m.get("video_unique_id") or str(m["message_id"]) for m in video_items]
+            + [m.get("photo_unique_id") or "" for m in photo_items]
+        )
+        block_sig = hashlib.sha256(
+            json.dumps({"files": file_uids, "title": title}, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:24]
+
+        if block_sig in processed_hashes:
+            skipped_dups += 1
+            continue
+
+        first_msg_id = fresh_items[0]["message_id"]
+        source_post_url = f"https://t.me/inbox/{first_msg_id}"
+
+        # Also check automation_queue for source_post_url duplicate
+        try:
+            existing_q = sb_fetch(
+                f"automation_queue?source_post_url=eq.{urllib.parse.quote(source_post_url, safe='')}&select=id&limit=1"
+            ) or []
+            if existing_q:
+                skipped_dups += 1
+                continue
+        except Exception:
+            pass
+
         thumb_url = ""
         r2_key = None
+        photo_urls: list[str] = []
+        video_urls: list[str] = []
 
-        for idx, m in enumerate(batch, start=1):
-            if m["video_file_id"]:
-                try:
-                    raw_bytes, file_path, dl_url = _download_tg_file(bot_token, m["video_file_id"])
-                    if use_r2:
-                        ext = Path(file_path).suffix or ".mp4"
-                        vkey = f"inbox-videos/tg_{first_msg_id}_part{idx}{ext}"
-                        v_url = upload_bytes_to_r2(settings, vkey, raw_bytes, m["video_mime"])
-                        video_urls.append(v_url)
-                    else:
-                        video_urls.append(dl_url)
-                except Exception as v_exc:
-                    _tg_log("warn", f"Failed to download/upload TG video part {idx}: {v_exc}")
-
-            if m["photo_file_id"] and not thumb_url:
-                try:
-                    p_bytes, file_path, p_dl_url = _download_tg_file(bot_token, m["photo_file_id"])
-                    if use_r2:
-                        ext = Path(file_path).suffix or ".jpg"
-                        pkey = f"thumbnails/tg_{first_msg_id}_photo{ext}"
-                        p_url = upload_bytes_to_r2(settings, pkey, p_bytes, "image/jpeg")
-                        photo_urls.append(p_url)
+        # 1. Custom thumbnail photo(s) attached in block
+        for pidx, pm in enumerate(photo_items, start=1):
+            try:
+                p_bytes, fpath, p_dl = _download_tg_file(bot_token, pm["photo_file_id"])
+                if use_r2:
+                    ext = Path(fpath).suffix or ".jpg"
+                    pkey = f"thumbnails/tg_{first_msg_id}_custom{pidx}{ext}"
+                    p_url = upload_bytes_to_r2(settings, pkey, p_bytes, "image/jpeg")
+                    photo_urls.append(p_url)
+                    if not thumb_url:
                         thumb_url = p_url
                         r2_key = pkey
-                    else:
-                        photo_urls.append(p_dl_url)
-                        thumb_url = p_dl_url
-                except Exception:
-                    pass
+                else:
+                    photo_urls.append(p_dl)
+                    if not thumb_url:
+                        thumb_url = p_dl
+            except Exception as p_exc:
+                _tg_log("warn", f"Custom thumbnail upload warning (msg {pm['message_id']}): {p_exc}")
 
-            if not thumb_url and m["video_thumb_file_id"]:
+        # 2. Multi-part videos in ascending message_id order (Part 1, Part 2, Part 3...)
+        for vidx, vm in enumerate(video_items, start=1):
+            try:
+                v_bytes, fpath, v_dl = _download_tg_file(bot_token, vm["video_file_id"])
+                if use_r2:
+                    ext = Path(fpath).suffix or ".mp4"
+                    vkey = f"inbox-videos/tg_{first_msg_id}_part{vidx}{ext}"
+                    v_url = upload_bytes_to_r2(settings, vkey, v_bytes, vm.get("video_mime") or "video/mp4")
+                    video_urls.append(v_url)
+                else:
+                    video_urls.append(v_dl)
+            except Exception as v_exc:
+                _tg_log("warn", f"Video Part {vidx} upload warning (msg {vm['message_id']}): {v_exc}")
+
+            if not thumb_url and vm.get("video_thumb_file_id"):
                 try:
-                    t_bytes, _fp, t_dl_url = _download_tg_file(bot_token, m["video_thumb_file_id"])
+                    t_bytes, _fp, t_dl = _download_tg_file(bot_token, vm["video_thumb_file_id"])
                     if use_r2:
-                        tkey = f"thumbnails/tg_{first_msg_id}_thumb.jpg"
+                        tkey = f"thumbnails/tg_{first_msg_id}_vthumb.jpg"
                         thumb_url = upload_bytes_to_r2(settings, tkey, t_bytes, "image/jpeg")
                         r2_key = tkey
                     else:
-                        thumb_url = t_dl_url
+                        thumb_url = t_dl
                 except Exception:
                     pass
 
-        if not video_urls and not photo_urls:
+        parts = video_urls if video_urls else photo_urls
+        if not parts:
             continue
 
-        # Generate FFmpeg thumbnail from first video frame if no photo/thumb accompanied the batch
+        # 3. FFmpeg frame fallback ONLY if no custom thumbnail photo or video thumb was provided
         if not thumb_url and video_urls:
             frame_bytes = extract_video_frame(video_urls[0])
             if frame_bytes:
@@ -274,22 +362,13 @@ async def poll_telegram_inbox() -> int:
                 if not thumb_url:
                     thumb_url = f"data:image/jpeg;base64,{base64.b64encode(frame_bytes).decode('ascii')}"
 
-        parts = video_urls if video_urls else photo_urls
-        default_title = (
-            Path(first_vname).stem.replace("_", " ").strip()
-            if first_vname
-            else f"Telegram Inbox Video ({len(parts)} Part{'s' if len(parts) > 1 else ''})"
-        )
-        title = caption or default_title
-        source_post_url = f"https://t.me/inbox/{first_msg_id}"
-
         try:
             sb_fetch(
                 "automation_queue",
                 "POST",
                 {
                     "source_post_url": source_post_url,
-                    "title": title[:200],
+                    "title": title,
                     "thumbnail_url": thumb_url,
                     "r2_key": r2_key,
                     "video_parts": parts,
@@ -300,29 +379,135 @@ async def poll_telegram_inbox() -> int:
                 },
             )
             queued_count += 1
+            for m in fresh_items:
+                processed_msgs.add(int(m["message_id"]))
+                if m.get("video_unique_id"):
+                    processed_files.add(m["video_unique_id"])
+                if m.get("photo_unique_id"):
+                    processed_files.add(m["photo_unique_id"])
+            processed_hashes.add(block_sig)
             _tg_log(
                 "success",
-                f"Telegram Inbox (@{sender_name}): queued '{title[:80]}' with {len(parts)} part(s) (Part 1..Part {len(parts)}).",
+                f"Telegram Inbox (@{admin_sender}): queued '{title[:70]}' ({len(parts)} part(s), Part 1..Part {len(parts)}).",
             )
-            if chat_id:
-                try:
-                    _tg_api(
-                        bot_token,
-                        "sendMessage",
-                        {
-                            "chat_id": chat_id,
-                            "text": f"Queued '{title[:60]}' ({len(parts)} part(s)) into AutoMode Video Queue.",
-                        },
-                    )
-                except Exception:
-                    pass
         except Exception as ins_exc:
-            _tg_log("error", f"Telegram Inbox insert failed: {ins_exc}")
+            _tg_log("error", f"Telegram Inbox insert failed for '{title[:50]}': {ins_exc}")
+
+    # Remove processed items from buffer and persist deduplication state
+    state["buffer"] = remaining
+    state["processed_msg_ids"] = sorted(processed_msgs)
+    state["processed_file_ids"] = sorted(processed_files)
+    state["processed_block_hashes"] = list(processed_hashes)
+    _save_state(state)
+
+    summary = f"Queued {queued_count} new video block(s) into AutoMode Video Queue."
+    if skipped_dups > 0:
+        summary += f" Skipped {skipped_dups} duplicate/already-queued item(s)."
+    _reply_tg(bot_token, reply_chat_id, summary)
+    return queued_count
+
+
+async def poll_telegram_inbox() -> int:
+    rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
+    settings = rows[0] if rows else {}
+    bot_token = (settings.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not bot_token:
+        return 0
+
+    allowed_admins = _parse_allowed_admins(settings)
+    offset = _load_offset(settings)
+
+    res = _tg_api(
+        bot_token,
+        "getUpdates",
+        {"offset": offset, "timeout": 1, "allowed_updates": ["message"]},
+    )
+    updates = res.get("result") or []
+    if not updates:
+        return 0
+
+    # Brief 1.5s settle window so consecutive album/text parts arrive together
+    await asyncio.sleep(1.5)
+    res2 = _tg_api(
+        bot_token,
+        "getUpdates",
+        {"offset": offset, "timeout": 1, "allowed_updates": ["message"]},
+    )
+    updates = res2.get("result") or updates
+    max_update_id = max(int(u["update_id"]) for u in updates)
+
+    state = _load_state()
+    buffered_ids = {int(m["message_id"]) for m in state["buffer"]}
+    processed_ids = {int(x) for x in state["processed_msg_ids"]}
+    processed_files = set(str(x) for x in state["processed_file_ids"])
+
+    commands_to_run: list[tuple[str, int, int | str | None, str]] = []
+
+    for u in sorted(updates, key=lambda x: int(x.get("update_id") or 0)):
+        msg = u.get("message") or {}
+        if not msg:
+            continue
+        sender = ((msg.get("from") or {}).get("username") or "").strip().lstrip("@").lower()
+        if not sender or sender not in allowed_admins:
+            _tg_log(
+                "warn",
+                f"Ignored Telegram inbox message from unauthorized sender @{sender or 'unknown'} (allowed: {', '.join('@' + a for a in sorted(allowed_admins))}).",
+            )
+            continue
+
+        norm = _normalize_msg(msg, sender)
+        if not norm:
+            continue
+
+        text = norm["text"]
+        cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        if cmd in ("/upload", "/push", "/status", "/clear"):
+            commands_to_run.append((cmd, norm["message_id"], norm["chat_id"], sender))
+            continue
+
+        mid = int(norm["message_id"])
+        vuid = norm.get("video_unique_id") or ""
+        puid = norm.get("photo_unique_id") or ""
+        if mid in buffered_ids or mid in processed_ids:
+            continue
+        if (vuid and vuid in processed_files) or (puid and puid in processed_files):
+            continue
+
+        state["buffer"].append(norm)
+        buffered_ids.add(mid)
+
+    _save_state(state)
+
+    queued_total = 0
+    for cmd, cmd_msg_id, chat_id, sender in commands_to_run:
+        if cmd == "/status":
+            pending = [m for m in state["buffer"] if int(m["message_id"]) < cmd_msg_id]
+            blocks = _split_into_blocks(sorted(pending, key=lambda x: int(x["message_id"])))
+            _reply_tg(
+                bot_token,
+                chat_id,
+                f"Inbox Buffer: {len(pending)} pending message(s) across {len(blocks)} '...' block(s). Send /upload to queue them.",
+            )
+        elif cmd == "/clear":
+            before = len(state["buffer"])
+            state["buffer"] = [m for m in state["buffer"] if int(m["message_id"]) >= cmd_msg_id]
+            _save_state(state)
+            _reply_tg(bot_token, chat_id, f"Cleared {before - len(state['buffer'])} pending buffered item(s).")
+            _tg_log("info", f"Telegram Inbox (@{sender}): cleared buffer via /clear.")
+        elif cmd in ("/upload", "/push"):
+            queued_total += await _process_upload_blocks(
+                bot_token=bot_token,
+                settings=settings,
+                state=state,
+                up_to_msg_id=cmd_msg_id,
+                reply_chat_id=chat_id,
+                admin_sender=sender,
+            )
 
     _save_offset(max_update_id + 1)
-    return queued_count
+    return queued_total
 
 
 if __name__ == "__main__":
     count = asyncio.run(poll_telegram_inbox())
-    print(f"[TG_INBOX] Queued {count} batch(es).", flush=True)
+    print(f"[TG_INBOX] Queued {count} block(s).", flush=True)

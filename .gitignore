@@ -11,3 +11,4 @@ worker/.gemini_web_profile
 worker/.ig_profile
 worker/.hashtag_history.json
 worker/.tg_offset.txt
+worker/.tg_inbox_state.json

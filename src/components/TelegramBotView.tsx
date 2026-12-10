@@ -244,6 +244,32 @@ export function TelegramBotView({
         </button>
       </form>
 
+      <div className="space-y-3 rounded-2xl border border-slate-800/80 bg-[#0f1623] p-4 sm:p-6">
+        <h3 className="text-sm font-bold text-white">Bot Inbox Workflow &amp; Commands</h3>
+        <div className="grid grid-cols-1 gap-3 text-xs text-slate-300 md:grid-cols-2">
+          <div className="space-y-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-3.5">
+            <div className="font-bold text-emerald-300">1. Send Buffered Media Blocks</div>
+            <p className="leading-relaxed text-slate-400">
+              Approved admins can send a custom thumbnail photo, title text, and 1 or more videos (queued in order as <code className="text-slate-200">Part 1</code>, <code className="text-slate-200">Part 2</code>...). Separate multiple videos in one batch with <code className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-300">...</code> on its own message.
+            </p>
+          </div>
+          <div className="space-y-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-3.5">
+            <div className="font-bold text-sky-300">2. Trigger &amp; Manage Queue</div>
+            <ul className="space-y-1 text-slate-400">
+              <li>
+                <code className="text-emerald-300">/upload</code> or <code className="text-emerald-300">/push</code> — Process pending <code className="text-slate-200">...</code> blocks into Video Queue (strictly skips already-queued duplicates).
+              </li>
+              <li>
+                <code className="text-sky-300">/status</code> — Check pending buffered items &amp; blocks.
+              </li>
+              <li>
+                <code className="text-rose-300">/clear</code> — Clear un-queued items from the buffer.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
       {waitingApproval.length > 0 && (
         <div className="overflow-hidden rounded-2xl border border-amber-500/30 bg-[#0f1623]">
           <div className="border-b border-slate-800/80 px-5 py-4">
