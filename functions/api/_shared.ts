@@ -44,6 +44,7 @@ export interface AutomationQueueItem {
   telegram_message_id: string | null;
   facebook_status: string;
   r2_key?: string | null;
+  category?: string | null;
   error_message: string | null;
 }
 
@@ -441,13 +442,36 @@ export async function uploadQueueItem(
     const baseSlug = slugify(cleanTitle) || 'video';
     const slug = `${baseSlug}-${Math.random().toString(36).substring(2, 7)}`;
 
+    const isTelegramInbox =
+      (item.source_post_url || '').startsWith('https://t.me/inbox/') ||
+      (item.category || '').trim().toLowerCase() === 'telegram';
+    let targetCategory = (item.category || '').trim() || (isTelegramInbox ? 'Telegram' : 'New Collasion');
+    if (isTelegramInbox || targetCategory.toLowerCase() === 'telegram') {
+      try {
+        const destCategories = await destSbFetch<Array<{ name?: string; slug?: string }>>(
+          settings,
+          'categories?select=name,slug'
+        );
+        const matched = (destCategories || []).find(
+          (c) =>
+            (c.slug || '').trim().toLowerCase() === 'telegram' ||
+            (c.name || '').trim().toLowerCase() === 'telegram'
+        );
+        if (matched?.name) {
+          targetCategory = matched.name;
+        }
+      } catch {
+        // Destination site may not expose a categories table; keep 'Telegram'
+      }
+    }
+
     const [createdVideo] = await destSbFetch<Array<{ id: string }>>(settings, 'videos', {
       method: 'POST',
       body: JSON.stringify({
         title: cleanTitle || 'Official Collection',
         slug,
         thumbnail_url: item.thumbnail_url,
-        category: 'New Collasion',
+        category: targetCategory,
         description: null,
         main_video_url: null,
         video_type: 'embed',

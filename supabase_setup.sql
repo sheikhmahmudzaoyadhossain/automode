@@ -43,6 +43,7 @@ create table if not exists public.automation_queue (
 
 alter table public.automation_queue add column if not exists link_status text not null default 'pending';
 alter table public.automation_queue add column if not exists r2_key text;
+alter table public.automation_queue add column if not exists category text;
 
 -- 3. automation_settings (single-row config id = 1)
 create table if not exists public.automation_settings (

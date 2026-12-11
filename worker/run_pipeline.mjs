@@ -307,13 +307,34 @@ async function uploadItem(item, settings) {
   try {
     const cleanTitle = cleanScrapedTitle(item.title, item.source_post_url);
     const slug = `${slugify(cleanTitle) || 'video'}-${Math.random().toString(36).substring(2, 7)}`;
+
+    const isTelegramInbox =
+      (item.source_post_url || '').startsWith('https://t.me/inbox/') ||
+      (item.category || '').trim().toLowerCase() === 'telegram';
+    let targetCategory = (item.category || '').trim() || (isTelegramInbox ? 'Telegram' : 'New Collasion');
+    if (isTelegramInbox || targetCategory.toLowerCase() === 'telegram') {
+      try {
+        const destCategories = await destSbFetch(settings, 'categories?select=name,slug');
+        const matched = (destCategories || []).find(
+          (c) =>
+            (c.slug || '').trim().toLowerCase() === 'telegram' ||
+            (c.name || '').trim().toLowerCase() === 'telegram'
+        );
+        if (matched?.name) {
+          targetCategory = matched.name;
+        }
+      } catch {
+        // Keep 'Telegram' if destination categories table is absent or unreachable
+      }
+    }
+
     const [created] = await destSbFetch(settings, 'videos', {
       method: 'POST',
       body: JSON.stringify({
         title: cleanTitle || 'Official Collection',
         slug,
         thumbnail_url: item.thumbnail_url,
-        category: 'New Collasion',
+        category: targetCategory,
         description: null,
         main_video_url: null,
         video_type: 'embed',

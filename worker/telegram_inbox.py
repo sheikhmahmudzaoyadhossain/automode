@@ -475,21 +475,28 @@ async def _process_upload_blocks(
                     thumb_url = f"data:image/jpeg;base64,{base64.b64encode(frame_bytes).decode('ascii')}"
 
         try:
-            sb_fetch(
-                "automation_queue",
-                "POST",
-                {
-                    "source_post_url": source_post_url,
-                    "title": title,
-                    "thumbnail_url": thumb_url,
-                    "r2_key": r2_key,
-                    "video_parts": parts,
-                    "upload_status": "pending",
-                    "link_status": "pending",
-                    "telegram_status": "pending",
-                    "facebook_status": "pending",
-                },
-            )
+            queue_payload = {
+                "source_post_url": source_post_url,
+                "title": title,
+                "thumbnail_url": thumb_url,
+                "r2_key": r2_key,
+                "category": "Telegram",
+                "video_parts": parts,
+                "upload_status": "pending",
+                "link_status": "pending",
+                "telegram_status": "pending",
+                "facebook_status": "pending",
+            }
+            try:
+                sb_fetch("automation_queue", "POST", queue_payload)
+            except Exception as col_exc:
+                # Backward compatibility if automation_queue.category column has not been migrated yet
+                if "category" in str(col_exc).lower():
+                    fallback_payload = dict(queue_payload)
+                    fallback_payload.pop("category", None)
+                    sb_fetch("automation_queue", "POST", fallback_payload)
+                else:
+                    raise
             queued_count += 1
             for m in fresh_items:
                 processed_msgs.add(int(m["message_id"]))

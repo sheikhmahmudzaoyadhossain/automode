@@ -36,6 +36,7 @@ export interface AutomationQueueItem {
   telegram_message_id: string | null;
   facebook_status: 'pending' | 'disabled';
   r2_key?: string | null;
+  category?: string | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;
