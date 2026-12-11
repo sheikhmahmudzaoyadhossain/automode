@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, Clock, Play, RefreshCw } from 'lucide-react';
 import type { NavTab } from '../types/automation';
 
@@ -11,7 +11,6 @@ interface TopBarProps {
   running: boolean;
   onToggleAutoMode: () => void;
   onRunNow: () => void;
-  onAutoScanTrigger: () => void;
   onOpenLiveTasks: () => void;
 }
 
@@ -57,42 +56,23 @@ export function TopBar({
   running,
   onToggleAutoMode,
   onRunNow,
-  onAutoScanTrigger,
   onOpenLiveTasks,
 }: TopBarProps) {
   const [secondsLeft, setSecondsLeft] = useState<number | null>(() =>
     computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes)
   );
-  const triggeredForCycleRef = useRef<string | null>(null);
 
+  // Display-only countdown synced from persisted lastAutoScanAt; actual 24/7 execution is driven by the VPS daemon.
   useEffect(() => {
-    if (!masterAutoMode) {
-      triggeredForCycleRef.current = null;
-    }
-  }, [masterAutoMode, lastAutoScanAt]);
-
-  useEffect(() => {
-    const checkAndTick = () => {
-      const rem = computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes);
-      setSecondsLeft(rem);
-      if (
-        masterAutoMode &&
-        lastAutoScanAt &&
-        rem !== null &&
-        rem <= 0 &&
-        !running &&
-        triggeredForCycleRef.current !== lastAutoScanAt
-      ) {
-        triggeredForCycleRef.current = lastAutoScanAt;
-        onAutoScanTrigger();
-      }
+    const updateCountdown = () => {
+      setSecondsLeft(computeRemainingSeconds(lastAutoScanAt, scanIntervalMinutes));
     };
 
-    checkAndTick();
+    updateCountdown();
     if (!masterAutoMode || !lastAutoScanAt) return;
-    const timer = setInterval(checkAndTick, 1000);
+    const timer = setInterval(updateCountdown, 1000);
     return () => clearInterval(timer);
-  }, [masterAutoMode, scanIntervalMinutes, lastAutoScanAt, running, onAutoScanTrigger]);
+  }, [masterAutoMode, scanIntervalMinutes, lastAutoScanAt]);
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0b1120]/90 px-3 backdrop-blur sm:h-16 sm:px-6">
@@ -110,7 +90,9 @@ export function TopBar({
               ? running
                 ? `${scanIntervalMinutes}-Min Auto-Scan Active (Scanning...)`
                 : secondsLeft !== null
-                ? `${scanIntervalMinutes}-Min Auto-Scan Active (${formatCountdown(secondsLeft)})`
+                ? secondsLeft <= 0
+                  ? `${scanIntervalMinutes}-Min Auto-Scan Active (Due — VPS Running...)`
+                  : `${scanIntervalMinutes}-Min Auto-Scan Active (${formatCountdown(secondsLeft)})`
                 : `${scanIntervalMinutes}-Min Auto-Scan Active (Syncing...)`
               : 'Auto-Scan Paused'}
           </span>

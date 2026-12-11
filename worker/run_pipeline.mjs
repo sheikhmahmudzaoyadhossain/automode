@@ -63,6 +63,7 @@ const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL 
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const SITE_BASE_URL = (process.env.SITE_BASE_URL || 'https://dekhbi-naki.pages.dev').replace(/\/+$/, '');
 const FORCE = process.argv.includes('--force');
+const DUE_SCRAPE = process.argv.includes('--due-scrape');
 const IS_MANUAL_DISPATCH = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' || FORCE;
 
 if (!SUPABASE_URL || !SERVICE_KEY) {
@@ -464,7 +465,7 @@ async function main() {
     throw new Error('automation_settings row (id=1) missing.');
   }
 
-  const scanInterval = Math.max(Number(settings.scan_interval_minutes) || 30, 5);
+  const scanInterval = Math.max(Number(settings.scan_interval_minutes) || 60, 5);
 
   if (!settings.master_auto_mode && !IS_MANUAL_DISPATCH) {
     await addLog('SCHEDULER', 'info', `${scanInterval}-min auto-scan skipped (Master Auto Mode is OFF).`);
@@ -474,11 +475,11 @@ async function main() {
   const autoUploadEnabled = Boolean(settings.auto_upload ?? settings.auto_uploader_enabled);
 
   let skipScrape = false;
-  if (!IS_MANUAL_DISPATCH && settings.last_auto_scan_at) {
+  if (!IS_MANUAL_DISPATCH && !DUE_SCRAPE && settings.last_auto_scan_at) {
     const lastMs = new Date(settings.last_auto_scan_at).getTime();
     if (!Number.isNaN(lastMs)) {
       const elapsedMinutes = (Date.now() - lastMs) / 60000;
-      const minElapsed = Math.max(0, scanInterval - 8);
+      const minElapsed = Math.max(0, scanInterval - 1);
       if (elapsedMinutes < minElapsed) {
         skipScrape = true;
         console.log(

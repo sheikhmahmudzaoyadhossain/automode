@@ -601,9 +601,6 @@ export function App() {
           running={running}
           onToggleAutoMode={handleToggleAutoMode}
           onRunNow={() => handleRunStage('all')}
-          onAutoScanTrigger={() => {
-            if (!running) void handleRunStage('all');
-          }}
           onOpenLiveTasks={() => setMobileLiveOpen(true)}
         />
 
