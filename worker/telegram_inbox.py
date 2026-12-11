@@ -18,7 +18,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -47,6 +50,19 @@ def _tg_log(level: str, message: str) -> None:
         pass
 
 
+def _sanitize_url(url: str) -> str:
+    """Mask Telegram bot token or query credentials before logging."""
+    masked = re.sub(r"/bot[^/]+/", "/bot***/", url)
+    return masked.split("?", 1)[0]
+
+
+def _sanitize_ext(fpath: str, default_ext: str) -> str:
+    ext = Path(fpath or "").suffix.lower()
+    if re.fullmatch(r"\.[a-z0-9]{1,6}", ext):
+        return ext
+    return default_ext
+
+
 def _tg_api(bot_token: str, method: str, params: dict | None = None) -> dict:
     url = f"https://api.telegram.org/bot{bot_token}/{method}"
     data = json.dumps(params).encode("utf-8") if params is not None else None
@@ -56,8 +72,18 @@ def _tg_api(bot_token: str, method: str, params: dict | None = None) -> dict:
         method="POST" if params is not None else "GET",
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Telegram API {method} HTTP {exc.code} ({_sanitize_url(url)}): {body or exc.reason}"
+        ) from exc
 
 
 def _reply_tg(bot_token: str, chat_id: int | str | None, text: str) -> None:
@@ -70,15 +96,70 @@ def _reply_tg(bot_token: str, chat_id: int | str | None, text: str) -> None:
 
 
 def _download_tg_file(bot_token: str, file_id: str) -> tuple[bytes, str, str]:
-    info = _tg_api(bot_token, "getFile", {"file_id": file_id})
-    file_path = (info.get("result") or {}).get("file_path") or ""
-    if not file_path:
-        raise RuntimeError(f"Telegram getFile returned empty file_path for {file_id}")
-    dl_url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
-    req = urllib.request.Request(dl_url, headers={"User-Agent": "AutoModeTG/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        payload = resp.read()
-    return payload, file_path, dl_url
+    last_exc: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            info = _tg_api(bot_token, "getFile", {"file_id": file_id})
+            file_path = (info.get("result") or {}).get("file_path") or ""
+            if not file_path:
+                raise RuntimeError(f"Telegram getFile returned empty file_path for {file_id}")
+            dl_url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
+            req = urllib.request.Request(dl_url, headers={"User-Agent": "AutoModeTG/1.0"})
+            try:
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    payload = resp.read()
+                return payload, file_path, dl_url
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")[:500]
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"Telegram file download HTTP {exc.code} ({_sanitize_url(dl_url)}): {body or exc.reason}"
+                ) from exc
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            # Do not waste retries if Telegram explicitly rejects file size (>20MB)
+            if "file is too big" in msg:
+                break
+            if attempt < 3:
+                time.sleep(1.5 * attempt)
+    raise RuntimeError(str(last_exc) if last_exc else f"Telegram download failed for {file_id}")
+
+
+def _upload_to_r2_with_retry(
+    settings: dict,
+    r2_key: str,
+    payload: bytes,
+    content_type: str,
+    fallback_url: str,
+    label: str,
+    msg_id: int | str,
+) -> tuple[str, bool]:
+    """Upload bytes to R2 with retries; fall back to Telegram file URL on failure."""
+    safe_ct = (content_type or "application/octet-stream").split(";")[0].strip() or "application/octet-stream"
+    safe_key = re.sub(r"[^A-Za-z0-9._/-]", "_", r2_key.lstrip("/"))
+    last_exc: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            url = upload_bytes_to_r2(settings, safe_key, payload, safe_ct)
+            return url, True
+        except Exception as exc:
+            last_exc = exc
+            _tg_log(
+                "warn",
+                f"{label} R2 upload attempt {attempt}/3 failed (msg {msg_id}, key={safe_key}, ct={safe_ct}, bytes={len(payload)}): {exc}",
+            )
+            if attempt < 3:
+                time.sleep(1.5 * attempt)
+
+    _tg_log(
+        "warn",
+        f"{label} R2 upload failed after 3 attempts (msg {msg_id}); falling back to Telegram file URL. Last error: {last_exc}",
+    )
+    return fallback_url, False
 
 
 def _load_offset(settings: dict) -> int:
@@ -312,42 +393,63 @@ async def _process_upload_blocks(
         for pidx, pm in enumerate(photo_items, start=1):
             try:
                 p_bytes, fpath, p_dl = _download_tg_file(bot_token, pm["photo_file_id"])
-                if use_r2:
-                    ext = Path(fpath).suffix or ".jpg"
-                    pkey = f"thumbnails/tg_{first_msg_id}_custom{pidx}{ext}"
-                    p_url = upload_bytes_to_r2(settings, pkey, p_bytes, "image/jpeg")
-                    photo_urls.append(p_url)
-                    if not thumb_url:
-                        thumb_url = p_url
-                        r2_key = pkey
-                else:
-                    photo_urls.append(p_dl)
-                    if not thumb_url:
-                        thumb_url = p_dl
             except Exception as p_exc:
-                _tg_log("warn", f"Custom thumbnail upload warning (msg {pm['message_id']}): {p_exc}")
+                _tg_log("warn", f"Custom thumbnail download warning (msg {pm['message_id']}): {p_exc}")
+                continue
+            if use_r2:
+                ext = _sanitize_ext(fpath, ".jpg")
+                pkey = f"thumbnails/tg_{first_msg_id}_custom{pidx}{ext}"
+                p_url, uploaded = _upload_to_r2_with_retry(
+                    settings, pkey, p_bytes, "image/jpeg", p_dl, f"Custom thumbnail {pidx}", pm["message_id"]
+                )
+                photo_urls.append(p_url)
+                if not thumb_url:
+                    thumb_url = p_url
+                    if uploaded:
+                        r2_key = pkey
+            else:
+                photo_urls.append(p_dl)
+                if not thumb_url:
+                    thumb_url = p_dl
 
         # 2. Multi-part videos in ascending message_id order (Part 1, Part 2, Part 3...)
         for vidx, vm in enumerate(video_items, start=1):
             try:
                 v_bytes, fpath, v_dl = _download_tg_file(bot_token, vm["video_file_id"])
+            except Exception as v_exc:
+                _tg_log("warn", f"Video Part {vidx} Telegram download warning (msg {vm['message_id']}): {v_exc}")
+                video_urls.append(f"tg://file_id/{vm['video_file_id']}")
+                v_dl = ""
+                v_bytes = b""
+                fpath = ""
+
+            if v_dl:
                 if use_r2:
-                    ext = Path(fpath).suffix or ".mp4"
+                    ext = _sanitize_ext(fpath, ".mp4")
                     vkey = f"inbox-videos/tg_{first_msg_id}_part{vidx}{ext}"
-                    v_url = upload_bytes_to_r2(settings, vkey, v_bytes, vm.get("video_mime") or "video/mp4")
+                    v_url, _ = _upload_to_r2_with_retry(
+                        settings,
+                        vkey,
+                        v_bytes,
+                        vm.get("video_mime") or "video/mp4",
+                        v_dl,
+                        f"Video Part {vidx}",
+                        vm["message_id"],
+                    )
                     video_urls.append(v_url)
                 else:
                     video_urls.append(v_dl)
-            except Exception as v_exc:
-                _tg_log("warn", f"Video Part {vidx} upload warning (msg {vm['message_id']}): {v_exc}")
 
             if not thumb_url and vm.get("video_thumb_file_id"):
                 try:
                     t_bytes, _fp, t_dl = _download_tg_file(bot_token, vm["video_thumb_file_id"])
                     if use_r2:
                         tkey = f"thumbnails/tg_{first_msg_id}_vthumb.jpg"
-                        thumb_url = upload_bytes_to_r2(settings, tkey, t_bytes, "image/jpeg")
-                        r2_key = tkey
+                        thumb_url, uploaded_t = _upload_to_r2_with_retry(
+                            settings, tkey, t_bytes, "image/jpeg", t_dl, f"Video Part {vidx} thumb", vm["message_id"]
+                        )
+                        if uploaded_t:
+                            r2_key = tkey
                     else:
                         thumb_url = t_dl
                 except Exception:
@@ -359,11 +461,12 @@ async def _process_upload_blocks(
 
         # 3. FFmpeg frame fallback ONLY if no custom thumbnail photo or video thumb was provided
         if not thumb_url and video_urls:
-            frame_bytes = extract_video_frame(video_urls[0])
+            playable_video = next((u for u in video_urls if u.startswith("http")), "")
+            frame_bytes = extract_video_frame(playable_video) if playable_video else None
             if frame_bytes:
                 if use_r2:
                     try:
-                        digest = hashlib.sha256(video_urls[0].encode("utf-8")).hexdigest()[:16]
+                        digest = hashlib.sha256(playable_video.encode("utf-8")).hexdigest()[:16]
                         r2_key = f"thumbnails/tg_frame_{digest}.jpg"
                         thumb_url = upload_bytes_to_r2(settings, r2_key, frame_bytes, "image/jpeg")
                     except Exception:
@@ -397,7 +500,7 @@ async def _process_upload_blocks(
             processed_hashes.add(block_sig)
             _tg_log(
                 "success",
-                f"Telegram Inbox (@{admin_sender}): queued '{title[:70]}' ({len(parts)} part(s), Part 1..Part {len(parts)}).",
+                f"Telegram Inbox (@{admin_sender}): queued '{title[:70]}' ({len(parts)}/{part_count} part(s), Part 1..Part {len(parts)}).",
             )
         except Exception as ins_exc:
             _tg_log("error", f"Telegram Inbox insert failed for '{title[:50]}': {ins_exc}")

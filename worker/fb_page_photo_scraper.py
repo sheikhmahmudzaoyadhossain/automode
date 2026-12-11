@@ -99,6 +99,7 @@ def upload_bytes_to_r2(settings: dict, r2_key: str, payload: bytes, content_type
         raise RuntimeError("Cloudflare R2 credentials are incomplete in automation_settings or env.")
 
     clean_key = r2_key.lstrip("/")
+    clean_ct = (content_type or "application/octet-stream").split(";")[0].strip() or "application/octet-stream"
     target_url = f"{endpoint}/{bucket}/{clean_key}"
     parsed = urllib.parse.urlparse(target_url)
     host = parsed.netloc
@@ -112,7 +113,7 @@ def upload_bytes_to_r2(settings: dict, r2_key: str, payload: bytes, content_type
 
     payload_hash = hashlib.sha256(payload).hexdigest()
     canonical_headers = (
-        f"content-type:{content_type}\n"
+        f"content-type:{clean_ct}\n"
         f"host:{host}\n"
         f"x-amz-content-sha256:{payload_hash}\n"
         f"x-amz-date:{amz_date}\n"
@@ -138,16 +139,24 @@ def upload_bytes_to_r2(settings: dict, r2_key: str, payload: bytes, content_type
         data=payload,
         method="PUT",
         headers={
-            "Content-Type": content_type,
+            "Content-Type": clean_ct,
             "Cache-Control": "public, max-age=31536000",
             "x-amz-content-sha256": payload_hash,
             "x-amz-date": amz_date,
             "Authorization": auth_header,
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        if resp.status not in (200, 201, 204):
-            raise RuntimeError(f"R2 upload returned status {resp.status}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if resp.status not in (200, 201, 204):
+                raise RuntimeError(f"R2 upload returned status {resp.status} for {endpoint}/{bucket}/{clean_key}")
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            pass
+        raise RuntimeError(f"R2 PUT HTTP {exc.code} ({endpoint}/{bucket}/{clean_key}): {body or exc.reason}") from exc
 
     return f"{public_url}/{clean_key}"
 
