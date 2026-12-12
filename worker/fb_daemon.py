@@ -247,74 +247,80 @@ async def daemon_loop():
             except Exception as thumb_exc:
                 log.warning("Video thumbnail check/run warning: %s", thumb_exc)
 
+            tg_queued = 0
             try:
                 from telegram_inbox import poll_telegram_inbox
-                await poll_telegram_inbox()
+                tg_queued = await poll_telegram_inbox()
             except Exception as tg_exc:
                 log.warning("Telegram inbox poll warning: %s", tg_exc)
 
             # Persistent 24/7 Website Auto-Scan & Queue Pipeline Loop (independent of browser)
             try:
                 master_auto_mode = bool(row.get("master_auto_mode"))
-                if master_auto_mode:
-                    interval_mins = max(int(row.get("scan_interval_minutes") or 60), 5)
-                    last_scan_dt = _parse_iso_utc(row.get("last_auto_scan_at"))
-                    now_utc = datetime.now(timezone.utc)
-                    scan_due = (
-                        last_scan_dt is None
-                        or (now_utc - last_scan_dt).total_seconds() >= interval_mins * 60
+                auto_upload_on = bool(row.get("auto_upload", row.get("auto_uploader_enabled")))
+                auto_link_on = bool(row.get("auto_link"))
+                auto_tg_on = bool(row.get("auto_telegram"))
+                interval_mins = max(int(row.get("scan_interval_minutes") or 60), 5)
+                last_scan_dt = _parse_iso_utc(row.get("last_auto_scan_at"))
+                now_utc = datetime.now(timezone.utc)
+                scan_due = master_auto_mode and (
+                    last_scan_dt is None
+                    or (now_utc - last_scan_dt).total_seconds() >= interval_mins * 60
+                )
+                should_run_pipeline = False
+
+                if scan_due and (now - last_pipeline_run_mono >= 60.0):
+                    log.info(
+                        "Website Auto-Scan due (%d-min interval); triggering run_pipeline.mjs...",
+                        interval_mins,
                     )
-                    should_run_pipeline = False
-
-                    if scan_due and (now - last_pipeline_run_mono >= 60.0):
-                        log.info(
-                            "Website Auto-Scan due (%d-min interval); triggering run_pipeline.mjs...",
-                            interval_mins,
+                    try:
+                        sb_fetch(
+                            "automation_settings?id=eq.1",
+                            "PATCH",
+                            {"last_auto_scan_at": now_utc.isoformat()},
                         )
-                        try:
-                            sb_fetch(
-                                "automation_settings?id=eq.1",
-                                "PATCH",
-                                {"last_auto_scan_at": now_utc.isoformat()},
-                            )
-                        except Exception:
-                            pass
+                    except Exception:
+                        pass
+                    should_run_pipeline = True
+                elif tg_queued > 0 and (auto_upload_on or auto_link_on or auto_tg_on):
+                    log.info(
+                        "Telegram Inbox queued %d new item(s); immediately triggering upload/publish pipeline...",
+                        tg_queued,
+                    )
+                    should_run_pipeline = True
+                elif master_auto_mode and (now - last_pipeline_run_mono >= 30.0):
+                    pending_work = False
+                    if auto_upload_on:
+                        u_rows = sb_fetch("automation_queue?upload_status=eq.pending&select=id&limit=1") or []
+                        if u_rows:
+                            pending_work = True
+                    if not pending_work and auto_link_on:
+                        l_rows = sb_fetch(
+                            "automation_queue?upload_status=eq.uploaded&link_status=eq.pending&select=id&limit=1"
+                        ) or []
+                        if l_rows:
+                            pending_work = True
+                    if not pending_work and auto_tg_on:
+                        t_rows = sb_fetch(
+                            "automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&select=id&limit=1"
+                        ) or []
+                        if t_rows:
+                            pending_work = True
+                    if pending_work:
+                        log.info("Pending auto-pipeline work detected; running run_pipeline.mjs --skip-scrape...")
                         should_run_pipeline = True
-                    elif now - last_pipeline_run_mono >= 30.0:
-                        auto_upload_on = bool(row.get("auto_upload", row.get("auto_uploader_enabled")))
-                        auto_link_on = bool(row.get("auto_link"))
-                        auto_tg_on = bool(row.get("auto_telegram"))
-                        pending_work = False
-                        if auto_upload_on:
-                            u_rows = sb_fetch("automation_queue?upload_status=eq.pending&select=id&limit=1") or []
-                            if u_rows:
-                                pending_work = True
-                        if not pending_work and auto_link_on:
-                            l_rows = sb_fetch(
-                                "automation_queue?upload_status=eq.uploaded&link_status=eq.pending&select=id&limit=1"
-                            ) or []
-                            if l_rows:
-                                pending_work = True
-                        if not pending_work and auto_tg_on:
-                            t_rows = sb_fetch(
-                                "automation_queue?upload_status=eq.uploaded&link_status=eq.ready&telegram_status=eq.pending&select=id&limit=1"
-                            ) or []
-                            if t_rows:
-                                pending_work = True
-                        if pending_work:
-                            log.info("Pending auto-pipeline work detected; running run_pipeline.mjs...")
-                            should_run_pipeline = True
 
-                    if should_run_pipeline:
-                        last_pipeline_run_mono = time.monotonic()
-                        try:
-                            if scan_due:
-                                await _run_node_pipeline("--due-scrape")
-                            else:
-                                await _run_node_pipeline()
-                        except Exception as pipe_exc:
-                            log.exception("Website auto-pipeline run failed")
-                            add_log("error", f"Website auto-pipeline failed: {pipe_exc}")
+                if should_run_pipeline:
+                    last_pipeline_run_mono = time.monotonic()
+                    try:
+                        if scan_due:
+                            await _run_node_pipeline("--due-scrape")
+                        else:
+                            await _run_node_pipeline("--skip-scrape")
+                    except Exception as pipe_exc:
+                        log.exception("Website auto-pipeline run failed")
+                        add_log("error", f"Website auto-pipeline failed: {pipe_exc}")
             except Exception as sched_exc:
                 log.warning("Website auto-scan scheduler warning: %s", sched_exc)
 

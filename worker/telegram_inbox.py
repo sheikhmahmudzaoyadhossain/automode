@@ -566,6 +566,29 @@ async def poll_telegram_inbox() -> int:
         msg = u.get("message") or {}
         if not msg:
             continue
+
+        # Auto-delete group join service notifications immediately
+        if msg.get("new_chat_members") or msg.get("new_chat_member"):
+            join_chat_id = (msg.get("chat") or {}).get("id")
+            join_msg_id = msg.get("message_id")
+            if join_chat_id and join_msg_id:
+                try:
+                    _tg_api(
+                        bot_token,
+                        "deleteMessage",
+                        {"chat_id": join_chat_id, "message_id": join_msg_id},
+                    )
+                    _tg_log(
+                        "info",
+                        f"Deleted Telegram group join notification (chat={join_chat_id}, msg={join_msg_id}).",
+                    )
+                except Exception as del_exc:
+                    _tg_log(
+                        "warn",
+                        f"Could not delete group join notification (chat={join_chat_id}, msg={join_msg_id}): {del_exc}",
+                    )
+            continue
+
         sender = ((msg.get("from") or {}).get("username") or "").strip().lstrip("@").lower()
         if not sender or sender not in allowed_admins:
             _tg_log(

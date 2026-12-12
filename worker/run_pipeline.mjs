@@ -64,6 +64,7 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const SITE_BASE_URL = (process.env.SITE_BASE_URL || 'https://dekhbi-naki.pages.dev').replace(/\/+$/, '');
 const FORCE = process.argv.includes('--force');
 const DUE_SCRAPE = process.argv.includes('--due-scrape');
+const SKIP_SCRAPE = process.argv.includes('--skip-scrape');
 const IS_MANUAL_DISPATCH = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' || FORCE;
 
 if (!SUPABASE_URL || !SERVICE_KEY) {
@@ -217,13 +218,10 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
       return urls;
     };
 
-    const [queueUrls, historyUrls] = skipDuplicates
-      ? await Promise.all([
-          fetchAllUrls('automation_queue'),
-          fetchAllUrls('scraped_history'),
-        ])
-      : [[], []];
-    const existingUrls = new Set([...queueUrls, ...historyUrls]);
+    const queueUrls = skipDuplicates
+      ? await fetchAllUrls('automation_queue')
+      : [];
+    const existingUrls = new Set(queueUrls);
 
     const result = await scrapeUniversalSource(source.url, existingUrls, 15);
     const skipped = result.skipped;
@@ -403,20 +401,25 @@ async function postToTelegram(item, settings) {
     return;
   }
 
-  const thumbUrl = item.thumbnail_url.startsWith('http://')
-    ? `https://${item.thumbnail_url.slice('http://'.length)}`
-    : item.thumbnail_url;
+  const rawThumb = (item.thumbnail_url || '').trim();
+  const thumbUrl = rawThumb.startsWith('http://')
+    ? `https://${rawThumb.slice('http://'.length)}`
+    : rawThumb;
 
   const payload = {
     chat_id: chatId,
     parse_mode: 'HTML',
     text: `<blockquote><tg-spoiler>${escapeHtml(item.destination_url)}</tg-spoiler></blockquote>`,
-    link_preview_options: {
-      is_disabled: false,
-      url: thumbUrl,
-      prefer_large_media: true,
-      show_above_text: false,
-    },
+    ...(thumbUrl.startsWith('https://')
+      ? {
+          link_preview_options: {
+            is_disabled: false,
+            url: thumbUrl,
+            prefer_large_media: true,
+            show_above_text: false,
+          },
+        }
+      : {}),
   };
 
   while (true) {
@@ -467,15 +470,15 @@ async function main() {
 
   const scanInterval = Math.max(Number(settings.scan_interval_minutes) || 60, 5);
 
-  if (!settings.master_auto_mode && !IS_MANUAL_DISPATCH) {
+  if (!settings.master_auto_mode && !IS_MANUAL_DISPATCH && !SKIP_SCRAPE) {
     await addLog('SCHEDULER', 'info', `${scanInterval}-min auto-scan skipped (Master Auto Mode is OFF).`);
     return;
   }
 
   const autoUploadEnabled = Boolean(settings.auto_upload ?? settings.auto_uploader_enabled);
 
-  let skipScrape = false;
-  if (!IS_MANUAL_DISPATCH && !DUE_SCRAPE && settings.last_auto_scan_at) {
+  let skipScrape = SKIP_SCRAPE;
+  if (!skipScrape && !IS_MANUAL_DISPATCH && !DUE_SCRAPE && settings.last_auto_scan_at) {
     const lastMs = new Date(settings.last_auto_scan_at).getTime();
     if (!Number.isNaN(lastMs)) {
       const elapsedMinutes = (Date.now() - lastMs) / 60000;

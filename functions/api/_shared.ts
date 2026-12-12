@@ -315,13 +315,10 @@ export async function scrapeSource(
       return urls;
     };
 
-    const [queueUrls, historyUrls] = skipDuplicates
-      ? await Promise.all([
-          fetchAllUrls('automation_queue'),
-          fetchAllUrls('scraped_history'),
-        ])
-      : [[], []];
-    const existingUrls = new Set<string>([...queueUrls, ...historyUrls]);
+    const queueUrls = skipDuplicates
+      ? await fetchAllUrls('automation_queue')
+      : [];
+    const existingUrls = new Set<string>(queueUrls);
 
     const counter: SubrequestCounter = { count: 2, limit: 20 };
     const result = await scrapeUniversalSource(source.url, existingUrls, 2, counter);
