@@ -1,17 +1,21 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
   ExternalLink,
   Globe,
+  Image as ImageIcon,
   Link2,
+  Pencil,
   Plus,
+  Save,
   Send,
   Settings,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 import type {
   AutomationQueueItem,
   AutomationSettings,
@@ -30,6 +34,10 @@ interface DashboardViewProps {
   onToggleSourceScan: (source: AutomationSource) => Promise<void>;
   onManualUpload: (queueId: string) => Promise<void>;
   onManualTelegram: (queueId: string) => Promise<void>;
+  onUpdateQueueItem: (
+    queueId: string,
+    payload: { title: string; thumbnailUrl: string; r2Key?: string | null }
+  ) => Promise<void>;
   onDeleteQueueItem: (queueId: string) => Promise<void>;
   onRunStage: (stage: 'scrape' | 'upload' | 'telegram') => Promise<void>;
   onToggleStageAuto: (field: 'auto_scrape' | 'auto_upload') => Promise<void>;
@@ -99,6 +107,7 @@ export function DashboardView({
   onToggleSourceScan,
   onManualUpload,
   onManualTelegram,
+  onUpdateQueueItem,
   onDeleteQueueItem,
   onRunStage,
   onToggleStageAuto,
@@ -110,6 +119,13 @@ export function DashboardView({
   const [adding, setAdding] = useState(false);
   const [pageSize, setPageSize] = useState<'10' | '20' | '50' | '100' | 'all'>('20');
   const [currentPage, setCurrentPage] = useState(1);
+  const [editingItem, setEditingItem] = useState<AutomationQueueItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editThumbUrl, setEditThumbUrl] = useState('');
+  const [editR2Key, setEditR2Key] = useState<string | null | undefined>(undefined);
+  const [uploadingThumb, setUploadingThumb] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
 
   const numericPageSize = pageSize === 'all' ? Math.max(queue.length, 1) : Number(pageSize);
   const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(queue.length / numericPageSize));
@@ -141,6 +157,78 @@ export function DashboardView({
       setShowAddModal(false);
     } finally {
       setAdding(false);
+    }
+  };
+
+  const openEditModal = (item: AutomationQueueItem) => {
+    setEditingItem(item);
+    setEditTitle(item.title || '');
+    setEditThumbUrl(item.thumbnail_url || '');
+    setEditR2Key(undefined);
+    setEditError('');
+  };
+
+  const handleThumbFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editingItem) return;
+    setUploadingThumb(true);
+    setEditError('');
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+        reader.readAsDataURL(file);
+      });
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      const res = await fetch('/api/r2-upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          dataUrl,
+          folder: 'thumbnails',
+          oldUrl: editingItem.thumbnail_url,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        publicUrl?: string;
+        r2Key?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.publicUrl) {
+        throw new Error(json.error || `Upload failed (${res.status})`);
+      }
+      setEditThumbUrl(json.publicUrl);
+      setEditR2Key(json.r2Key ?? null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploadingThumb(false);
+    }
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingItem || !editTitle.trim() || !editThumbUrl.trim()) return;
+    setSavingEdit(true);
+    setEditError('');
+    try {
+      await onUpdateQueueItem(editingItem.id, {
+        title: editTitle.trim(),
+        thumbnailUrl: editThumbUrl.trim(),
+        r2Key: editR2Key,
+      });
+      setEditingItem(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -462,16 +550,28 @@ export function DashboardView({
                           </button>
                         )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onDeleteQueueItem(item.id)}
-                      title="Delete queue row"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 text-xs text-slate-400 hover:border-rose-500/30 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Delete
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openEditModal(item)}
+                        title="Edit title & thumbnail"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 text-xs text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onDeleteQueueItem(item.id)}
+                        title="Delete queue row"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 text-xs text-slate-400 hover:border-rose-500/30 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -601,6 +701,15 @@ export function DashboardView({
                           <button
                             type="button"
                             disabled={busy}
+                            onClick={() => openEditModal(item)}
+                            title="Edit title & thumbnail"
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
                             onClick={() => onDeleteQueueItem(item.id)}
                             title="Delete queue row"
                             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
@@ -647,6 +756,115 @@ export function DashboardView({
       </section>
 
       {/* Add Website Modal */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-800 bg-[#0f1623] p-5 shadow-2xl sm:p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white">Edit Title &amp; Thumbnail</h3>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Syncs Queue, Dekhbi Naki Website, and Telegram post in-place.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Thumbnail Preview
+                </label>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                  <div className="h-24 w-40 shrink-0 overflow-hidden rounded-xl border border-slate-800 bg-[#090d16]">
+                    {editThumbUrl ? (
+                      <img
+                        src={editThumbUrl}
+                        alt="Thumbnail preview"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-slate-600">
+                        <ImageIcon className="h-6 w-6" />
+                      </div>
+                    )}
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25">
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    {uploadingThumb ? 'Uploading to R2...' : 'Upload New Image'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploadingThumb || savingEdit}
+                      onChange={handleThumbFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Thumbnail URL
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={editThumbUrl}
+                  onChange={(e) => {
+                    setEditThumbUrl(e.target.value);
+                    setEditR2Key(undefined);
+                  }}
+                  placeholder="https://..."
+                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              {editError && (
+                <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {editError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingItem(null)}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploadingThumb || savingEdit}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingEdit ? 'Syncing...' : 'Save & Sync All'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1623] p-6 shadow-2xl">

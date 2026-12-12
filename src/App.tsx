@@ -490,6 +490,40 @@ export function App() {
     }
   };
 
+  const handleUpdateQueueItem = async (
+    queueId: string,
+    payload: { title: string; thumbnailUrl: string; r2Key?: string | null }
+  ) => {
+    setBusyItemId(queueId);
+    try {
+      const res = await callApi<{
+        ok: boolean;
+        sync?: {
+          queue: boolean;
+          website: boolean;
+          telegram: boolean;
+          websiteError?: string | null;
+          telegramError?: string | null;
+        };
+      }>('/api/update-queue-item', { queueId, ...payload });
+      await refreshAll();
+      const parts = ['Queue'];
+      if (res.sync?.website) parts.push('Website');
+      if (res.sync?.telegram) parts.push('Telegram');
+      const warn = res.sync?.telegramError || res.sync?.websiteError;
+      showToast(
+        warn
+          ? `Updated ${parts.join(' & ')} (note: ${warn})`
+          : `Updated & synced: ${parts.join(', ')}`,
+        warn ? 'info' : 'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
   const handleDeleteQueueItem = async (queueId: string) => {
     setBusyItemId(queueId);
     try {
@@ -644,6 +678,7 @@ export function App() {
               onToggleSourceScan={handleToggleSourceScan}
               onManualUpload={handleManualUpload}
               onManualTelegram={handleManualTelegram}
+              onUpdateQueueItem={handleUpdateQueueItem}
               onDeleteQueueItem={handleDeleteQueueItem}
               onRunStage={handleRunStage}
               onToggleStageAuto={handleToggleStageAuto}
