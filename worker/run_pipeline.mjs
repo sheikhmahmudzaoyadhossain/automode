@@ -478,16 +478,52 @@ async function uploadItem(item, settings) {
 }
 
 async function postToTelegram(item, settings) {
-  const [fresh] = await sbFetch(
-    `automation_queue?id=eq.${item.id}&select=telegram_status,telegram_message_id,destination_url&limit=1`
+  // Check if another queue row with same source_post_url already posted to Telegram
+  if (item.source_post_url) {
+    try {
+      const dupPosted = await sbFetch(
+        `automation_queue?source_post_url=eq.${encodeURIComponent(item.source_post_url)}&telegram_status=eq.posted&select=id,telegram_message_id&limit=1`
+      );
+      if (dupPosted && dupPosted.length > 0 && dupPosted[0].id !== item.id) {
+        await sbFetch(`automation_queue?id=eq.${item.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            telegram_status: 'posted',
+            telegram_message_id: dupPosted[0].telegram_message_id || null,
+            updated_at: new Date().toISOString(),
+          }),
+        });
+        return;
+      }
+    } catch {
+      // Proceed to atomic claim
+    }
+  }
+
+  // Atomic compare-and-swap claim on telegram_message_id so concurrent workers never double-post
+  const claimToken = `claiming:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+  const claimed = await sbFetch(
+    `automation_queue?id=eq.${item.id}&telegram_status=eq.pending&telegram_message_id=is.null`,
+    {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        telegram_message_id: claimToken,
+        updated_at: new Date().toISOString(),
+      }),
+    }
   );
-  if (fresh && (fresh.telegram_status === 'posted' || fresh.telegram_message_id)) {
+  if (!claimed || claimed.length === 0) {
     return;
   }
 
   const botToken = (settings.telegram_bot_token || process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (settings.telegram_chat_id || process.env.TELEGRAM_CHAT_ID || '@dekhbinaki').trim();
   if (!botToken) {
+    await sbFetch(`automation_queue?id=eq.${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ telegram_message_id: null }),
+    });
     await addLog('TELEGRAM', 'warn', 'Skipped Telegram post: Bot Token not configured.');
     return;
   }
@@ -544,6 +580,7 @@ async function postToTelegram(item, settings) {
       method: 'PATCH',
       body: JSON.stringify({
         telegram_status: 'failed',
+        telegram_message_id: null,
         error_message: data.description || `HTTP ${res.status}`,
         updated_at: new Date().toISOString(),
       }),

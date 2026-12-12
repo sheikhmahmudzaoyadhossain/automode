@@ -622,6 +622,7 @@ export async function uploadQueueItem(
     );
 
     return updated;
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await sbFetch(env, `automation_queue?id=eq.${item.id}`, {
@@ -652,13 +653,52 @@ export async function postQueueItemToTelegram(
     throw new Error('Cannot post to Telegram before video is uploaded (missing destination_url).');
   }
 
-  // Re-check fresh queue state to prevent double-posting to Telegram
-  const [freshTg] = await sbFetch<AutomationQueueItem[]>(
+  // Check if another queue row with same source_post_url already posted to Telegram
+  if (item.source_post_url) {
+    try {
+      const dupPosted = await sbFetch<AutomationQueueItem[]>(
+        env,
+        `automation_queue?source_post_url=eq.${encodeURIComponent(item.source_post_url)}&telegram_status=eq.posted&select=id,telegram_message_id&limit=1`
+      );
+      if (dupPosted && dupPosted.length > 0 && dupPosted[0].id !== item.id) {
+        const [synced] = await sbFetch<AutomationQueueItem[]>(
+          env,
+          `automation_queue?id=eq.${item.id}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              telegram_status: 'posted',
+              telegram_message_id: dupPosted[0].telegram_message_id || null,
+              updated_at: new Date().toISOString(),
+            }),
+          }
+        );
+        return synced || item;
+      }
+    } catch {
+      // Proceed to atomic claim
+    }
+  }
+
+  // Atomic compare-and-swap claim on telegram_message_id so concurrent workers never double-post
+  const claimToken = `claiming:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+  const claimed = await sbFetch<AutomationQueueItem[]>(
     env,
-    `automation_queue?id=eq.${item.id}&select=id,telegram_status,telegram_message_id,destination_url&limit=1`
+    `automation_queue?id=eq.${item.id}&telegram_status=eq.pending&telegram_message_id=is.null`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        telegram_message_id: claimToken,
+        updated_at: new Date().toISOString(),
+      }),
+    }
   );
-  if (freshTg && (freshTg.telegram_status === 'posted' || freshTg.telegram_message_id)) {
-    return freshTg;
+  if (!claimed || claimed.length === 0) {
+    const [latest] = await sbFetch<AutomationQueueItem[]>(
+      env,
+      `automation_queue?id=eq.${item.id}&limit=1`
+    );
+    return latest || item;
   }
 
   const rawThumb = (item.thumbnail_url || '').trim();
@@ -683,6 +723,7 @@ export async function postQueueItemToTelegram(
   };
 
   try {
+    while (true) {
     const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -699,7 +740,7 @@ export async function postQueueItemToTelegram(
     if (!data.ok) {
       if (res.status === 429 && data.parameters?.retry_after) {
         await new Promise((r) => setTimeout(r, (data.parameters!.retry_after! + 1) * 1000));
-        return postQueueItemToTelegram(env, item, settings);
+        continue;
       }
       throw new Error(data.description || `Telegram HTTP ${res.status}`);
     }
@@ -728,12 +769,14 @@ export async function postQueueItemToTelegram(
     );
 
     return updated;
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await sbFetch(env, `automation_queue?id=eq.${item.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
         telegram_status: 'failed',
+        telegram_message_id: null,
         error_message: msg,
         updated_at: new Date().toISOString(),
       }),
