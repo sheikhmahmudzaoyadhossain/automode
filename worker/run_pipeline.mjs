@@ -334,12 +334,54 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
       });
     }
 
-    if (toInsert.length > 0) {
-      await sbFetch('automation_queue', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
-        body: JSON.stringify(toInsert),
-      });
+    // Deduplicate toInsert within batch by source_post_url
+    const seenBatchUrls = new Set();
+    const dedupedInsert = [];
+    for (const row of toInsert) {
+      const key = String(row.source_post_url || '').trim();
+      if (!key || seenBatchUrls.has(key)) {
+        skipped++;
+        continue;
+      }
+      seenBatchUrls.add(key);
+      dedupedInsert.push(row);
+    }
+
+    let insertedCount = 0;
+    if (dedupedInsert.length > 0) {
+      try {
+        const insertedRows = await sbFetch('automation_queue?on_conflict=source_post_url', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+          body: JSON.stringify(dedupedInsert),
+        });
+        insertedCount = Array.isArray(insertedRows) ? insertedRows.length : dedupedInsert.length;
+        skipped += Math.max(0, dedupedInsert.length - insertedCount);
+      } catch (insErr) {
+        const msg = insErr?.message || String(insErr);
+        if (msg.includes('409') || msg.includes('23505')) {
+          for (const row of dedupedInsert) {
+            try {
+              const r = await sbFetch('automation_queue?on_conflict=source_post_url', {
+                method: 'POST',
+                headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+                body: JSON.stringify(row),
+              });
+              if (Array.isArray(r) && r.length > 0) insertedCount += r.length;
+              else skipped++;
+            } catch (rowErr) {
+              const rmsg = rowErr?.message || String(rowErr);
+              if (rmsg.includes('409') || rmsg.includes('23505')) {
+                skipped++;
+              } else {
+                throw rowErr;
+              }
+            }
+          }
+        } else {
+          throw insErr;
+        }
+      }
     }
 
     await sbFetch(`automation_sources?id=eq.${source.id}`, {
@@ -347,14 +389,14 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
       body: JSON.stringify({
         status: 'active',
         last_checked_at: new Date().toISOString(),
-        new_videos_found: toInsert.length,
+        new_videos_found: insertedCount,
       }),
     });
 
     await addLog(
       'SCRAPER',
-      toInsert.length > 0 ? 'success' : 'info',
-      `[${triggerType}] [${source.name} | ${originLabel}] (${result.strategy}) Scraped ${result.scraped} posts — ${toInsert.length} new content, ${skipped} duplicates skipped.`
+      insertedCount > 0 ? 'success' : 'info',
+      `[${triggerType}] [${source.name} | ${originLabel}] (${result.strategy}) Scraped ${result.scraped} posts — ${insertedCount} new content, ${skipped} duplicates skipped.`
     );
   } catch (err) {
     await sbFetch(`automation_sources?id=eq.${source.id}`, {

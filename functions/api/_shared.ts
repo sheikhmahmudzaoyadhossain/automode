@@ -385,13 +385,61 @@ export async function scrapeSource(
       });
     }
 
-    if (toInsert.length > 0) {
-      await sbFetch(env, 'automation_queue', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
-        body: JSON.stringify(toInsert),
-      });
-      inserted = toInsert.length;
+    // Deduplicate toInsert within batch by source_post_url
+    const seenBatchUrls = new Set<string>();
+    const dedupedInsert: typeof toInsert = [];
+    for (const row of toInsert) {
+      const key = String(row.source_post_url || '').trim();
+      if (!key || seenBatchUrls.has(key)) {
+        skipped++;
+        continue;
+      }
+      seenBatchUrls.add(key);
+      dedupedInsert.push(row);
+    }
+
+    if (dedupedInsert.length > 0) {
+      try {
+        const insertedRows = await sbFetch<AutomationQueueItem[]>(
+          env,
+          'automation_queue?on_conflict=source_post_url',
+          {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+            body: JSON.stringify(dedupedInsert),
+          }
+        );
+        inserted = Array.isArray(insertedRows) ? insertedRows.length : dedupedInsert.length;
+        skipped += Math.max(0, dedupedInsert.length - inserted);
+      } catch (insErr) {
+        const msg = insErr instanceof Error ? insErr.message : String(insErr);
+        if (msg.includes('409') || msg.includes('23505')) {
+          for (const row of dedupedInsert) {
+            try {
+              const r = await sbFetch<AutomationQueueItem[]>(
+                env,
+                'automation_queue?on_conflict=source_post_url',
+                {
+                  method: 'POST',
+                  headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+                  body: JSON.stringify(row),
+                }
+              );
+              if (Array.isArray(r) && r.length > 0) inserted += r.length;
+              else skipped++;
+            } catch (rowErr) {
+              const rmsg = rowErr instanceof Error ? rowErr.message : String(rowErr);
+              if (rmsg.includes('409') || rmsg.includes('23505')) {
+                skipped++;
+              } else {
+                throw rowErr;
+              }
+            }
+          }
+        } else {
+          throw insErr;
+        }
+      }
     }
 
     await sbFetch(env, `automation_sources?id=eq.${source.id}`, {
