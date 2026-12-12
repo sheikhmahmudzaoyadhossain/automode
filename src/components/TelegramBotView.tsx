@@ -3,15 +3,31 @@ import { Plus, Save, Send, X } from 'lucide-react';
 import type { AutomationQueueItem, AutomationSettings } from '../types/automation';
 import { StageToggle } from './StageToggle';
 
+const DEFAULT_WELCOME_TEMPLATE =
+  "Welcome to our community {mention}! Here we try to find everything for you so stay tuned and enjoy your content and don't forget to invite your friend.\n" +
+  'আমাদের কমিউনিটিতে আপনাকে স্বাগতম {mention}। এখানে আমরা আপনার জন্য প্রয়োজনীয় সবকিছু খুঁজে বের করার চেষ্টা করি, তাই আমাদের সাথেই থাকুন, কন্টেন্ট উপভোগ করুন এবং আপনার বন্ধুদেরও আমন্ত্রণ জানাতে ভুলবেন না।';
+
+const DEFAULT_BACKUP_TEMPLATE =
+  '📢 Join our Backup Group so you never miss updates:\n👉 {backup_link}';
+
+export interface TelegramSavePayload {
+  botToken: string;
+  chatId: string;
+  delaySeconds: number;
+  adminUsernames: string[];
+  welcomeEnabled: boolean;
+  welcomeMessage: string;
+  welcomeDeleteSeconds: number;
+  backupEnabled: boolean;
+  backupGroupUrl: string;
+  backupMessage: string;
+  backupIntervalHours: number;
+}
+
 interface TelegramBotViewProps {
   settings: AutomationSettings | null;
   queue: AutomationQueueItem[];
-  onSaveTelegram: (
-    botToken: string,
-    chatId: string,
-    delaySeconds: number,
-    adminUsernames: string[]
-  ) => Promise<void>;
+  onSaveTelegram: (payload: TelegramSavePayload) => Promise<void>;
   onTestPost: () => Promise<void>;
   onToggleAutoTelegram: () => Promise<void>;
   onPostNow: (queueId: string) => Promise<void>;
@@ -45,6 +61,27 @@ export function TelegramBotView({
     return single ? [single] : ['aotoadder'];
   });
   const [newAdminInput, setNewAdminInput] = useState('');
+  const [welcomeEnabled, setWelcomeEnabled] = useState(
+    settings?.tg_welcome_enabled ?? true
+  );
+  const [welcomeMessage, setWelcomeMessage] = useState(
+    settings?.tg_welcome_message || DEFAULT_WELCOME_TEMPLATE
+  );
+  const [welcomeDeleteSeconds, setWelcomeDeleteSeconds] = useState(
+    String(settings?.tg_welcome_delete_seconds ?? 10)
+  );
+  const [backupEnabled, setBackupEnabled] = useState(
+    settings?.tg_backup_enabled ?? false
+  );
+  const [backupGroupUrl, setBackupGroupUrl] = useState(
+    settings?.tg_backup_group_url ?? ''
+  );
+  const [backupMessage, setBackupMessage] = useState(
+    settings?.tg_backup_message || DEFAULT_BACKUP_TEMPLATE
+  );
+  const [backupIntervalHours, setBackupIntervalHours] = useState(
+    String(settings?.tg_backup_interval_hours ?? 24)
+  );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
@@ -53,16 +90,28 @@ export function TelegramBotView({
   );
   const postedHistory = queue.filter((q) => q.telegram_status === 'posted');
 
+  const buildPayload = (adminsOverride?: string[]): TelegramSavePayload => ({
+    botToken: botToken.trim(),
+    chatId: chatId.trim(),
+    delaySeconds: Number(delaySeconds) || 3.5,
+    adminUsernames:
+      (adminsOverride ?? adminUsernames).length > 0
+        ? adminsOverride ?? adminUsernames
+        : ['aotoadder'],
+    welcomeEnabled,
+    welcomeMessage: welcomeMessage.trim() || DEFAULT_WELCOME_TEMPLATE,
+    welcomeDeleteSeconds: Math.max(Number(welcomeDeleteSeconds) || 10, 3),
+    backupEnabled,
+    backupGroupUrl: backupGroupUrl.trim(),
+    backupMessage: backupMessage.trim() || DEFAULT_BACKUP_TEMPLATE,
+    backupIntervalHours: Math.max(Number(backupIntervalHours) || 24, 1),
+  });
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await onSaveTelegram(
-        botToken.trim(),
-        chatId.trim(),
-        Number(delaySeconds) || 3.5,
-        adminUsernames.length > 0 ? adminUsernames : ['aotoadder']
-      );
+      await onSaveTelegram(buildPayload());
     } finally {
       setSaving(false);
     }
@@ -78,23 +127,13 @@ export function TelegramBotView({
     const nextList = [...adminUsernames, normalized];
     setAdminUsernames(nextList);
     setNewAdminInput('');
-    await onSaveTelegram(
-      botToken.trim(),
-      chatId.trim(),
-      Number(delaySeconds) || 3.5,
-      nextList
-    );
+    await onSaveTelegram(buildPayload(nextList));
   };
 
   const handleRemoveAdmin = async (username: string) => {
     const nextList = adminUsernames.filter((u) => u !== username);
     setAdminUsernames(nextList);
-    await onSaveTelegram(
-      botToken.trim(),
-      chatId.trim(),
-      Number(delaySeconds) || 3.5,
-      nextList
-    );
+    await onSaveTelegram(buildPayload(nextList));
   };
 
   const handleAdminKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -231,6 +270,117 @@ export function TelegramBotView({
             <p className="mt-1.5 text-[11px] text-slate-500">
               Only the approved usernames above can send videos or albums to the bot inbox; any other sender is ignored.
             </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 border-t border-slate-800/80 pt-4 md:grid-cols-2">
+          <div className="space-y-3 rounded-xl border border-slate-800 bg-[#090d16] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-white">Group Welcome Message (Auto-Delete)</h3>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Tags joined members ({'{mention}'}, {'{username}'}, {'{first_name}'}) and deletes after delay.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWelcomeEnabled((v) => !v)}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                  welcomeEnabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                }`}
+              >
+                {welcomeEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                Welcome Template
+              </label>
+              <textarea
+                rows={4}
+                value={welcomeMessage}
+                onChange={(e) => setWelcomeMessage(e.target.value)}
+                className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                Auto-Delete Delay (seconds)
+              </label>
+              <input
+                type="number"
+                min="3"
+                value={welcomeDeleteSeconds}
+                onChange={(e) => setWelcomeDeleteSeconds(e.target.value)}
+                className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-slate-800 bg-[#090d16] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-white">Backup Group Auto-Post &amp; Pin</h3>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Posts backup notice on schedule, unpins/deletes previous post, and pins the new one.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBackupEnabled((v) => !v)}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                  backupEnabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                }`}
+              >
+                {backupEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                Backup Group Link
+              </label>
+              <input
+                type="url"
+                value={backupGroupUrl}
+                onChange={(e) => setBackupGroupUrl(e.target.value)}
+                placeholder="https://t.me/+YourBackupGroupLink"
+                className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                Backup Message Template (supports {'{backup_link}'}, {'{link}'}, {'{group_link}'})
+              </label>
+              <textarea
+                rows={3}
+                value={backupMessage}
+                onChange={(e) => setBackupMessage(e.target.value)}
+                className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+              <div className="flex-1">
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Interval (hours)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  value={backupIntervalHours}
+                  onChange={(e) => setBackupIntervalHours(e.target.value)}
+                  className="w-full rounded-xl border border-slate-800 bg-[#0f1623] px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+              {settings?.last_backup_posted_at && (
+                <p className="text-[10px] text-slate-500">
+                  Last posted: {new Date(settings.last_backup_posted_at).toLocaleString()}
+                </p>
+              )}
+            </div>
           </div>
         </div>
 

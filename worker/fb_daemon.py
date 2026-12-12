@@ -249,8 +249,9 @@ async def daemon_loop():
 
             tg_queued = 0
             try:
-                from telegram_inbox import poll_telegram_inbox
+                from telegram_inbox import maybe_post_backup_group_notice, poll_telegram_inbox
                 tg_queued = await poll_telegram_inbox()
+                await maybe_post_backup_group_notice(row)
             except Exception as tg_exc:
                 log.warning("Telegram inbox poll warning: %s", tg_exc)
 

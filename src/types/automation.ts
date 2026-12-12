@@ -58,6 +58,15 @@ export interface AutomationSettings {
   telegram_admin_username?: string;
   telegram_admin_usernames?: string[];
   telegram_update_offset?: number;
+  tg_welcome_enabled?: boolean;
+  tg_welcome_message?: string;
+  tg_welcome_delete_seconds?: number;
+  tg_backup_enabled?: boolean;
+  tg_backup_group_url?: string;
+  tg_backup_message?: string;
+  tg_backup_interval_hours?: number;
+  last_backup_posted_at?: string | null;
+  last_backup_message_id?: string | null;
   site_name: string;
   site_logo_url: string;
   dest_site_url: string;

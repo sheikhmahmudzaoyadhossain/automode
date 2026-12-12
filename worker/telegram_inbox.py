@@ -16,6 +16,7 @@ Workflow:
 import asyncio
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -41,6 +43,15 @@ from video_thumb_gen import extract_video_frame
 
 OFFSET_FILE = WORKER_DIR / ".tg_offset.txt"
 STATE_FILE = WORKER_DIR / ".tg_inbox_state.json"
+
+DEFAULT_WELCOME_TEMPLATE = (
+    "Welcome to our community {mention}! Here we try to find everything for you so stay tuned and enjoy your content and don't forget to invite your friend.\n"
+    "আমাদের কমিউনিটিতে আপনাকে স্বাগতম {mention}। এখানে আমরা আপনার জন্য প্রয়োজনীয় সবকিছু খুঁজে বের করার চেষ্টা করি, তাই আমাদের সাথেই থাকুন, কন্টেন্ট উপভোগ করুন এবং আপনার বন্ধুদেরও আমন্ত্রণ জানাতে ভুলবেন না।"
+)
+DEFAULT_BACKUP_TEMPLATE = (
+    "📢 Join our Backup Group so you never miss updates:\n👉 {backup_link}"
+)
+_PENDING_TASKS: set[asyncio.Task] = set()
 
 
 def _tg_log(level: str, message: str) -> None:
@@ -237,6 +248,7 @@ def _load_state() -> dict:
             "buffer": list(data.get("buffer") or []),
             "file_to_queue_url": dict(data.get("file_to_queue_url") or {}),
             "block_to_queue_url": dict(data.get("block_to_queue_url") or {}),
+            "backup_tracking": dict(data.get("backup_tracking") or {}),
         }
     except Exception:
         return default_state
@@ -253,6 +265,7 @@ def _save_state(state: dict) -> None:
         "buffer": state.get("buffer", []),
         "file_to_queue_url": file_map,
         "block_to_queue_url": block_map,
+        "backup_tracking": dict(state.get("backup_tracking") or {}),
     }
     STATE_FILE.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -618,6 +631,114 @@ async def _process_upload_blocks(
     return queued_count
 
 
+async def _delayed_delete_message(
+    bot_token: str, chat_id: int | str, message_id: int, delay_seconds: int
+) -> None:
+    try:
+        await asyncio.sleep(max(int(delay_seconds), 1))
+        _tg_api(bot_token, "deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+    except Exception as exc:
+        if "message to delete not found" not in str(exc).lower():
+            _tg_log("warn", f"Auto-delete welcome message failed (chat={chat_id}, msg={message_id}): {exc}")
+
+
+def _schedule_welcome_delete(bot_token: str, chat_id: int | str, message_id: int, delay_seconds: int) -> None:
+    task = asyncio.create_task(_delayed_delete_message(bot_token, chat_id, message_id, delay_seconds))
+    _PENDING_TASKS.add(task)
+    task.add_done_callback(_PENDING_TASKS.discard)
+
+
+async def maybe_post_backup_group_notice(settings: dict) -> None:
+    """Post backup group link on schedule, unpin/delete previous post, and pin the new post."""
+    if not settings or not bool(settings.get("tg_backup_enabled")):
+        return
+    backup_url = (
+        settings.get("tg_backup_group_url") or settings.get("backup_group_url") or ""
+    ).strip()
+    if not backup_url:
+        return
+    bot_token = (settings.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_id = (settings.get("telegram_chat_id") or os.environ.get("TELEGRAM_CHAT_ID") or "@dekhbinaki").strip()
+    if not bot_token or not chat_id:
+        return
+
+    interval_hours = max(int(settings.get("tg_backup_interval_hours") or 24), 1)
+    state = _load_state()
+    tracking = dict(state.get("backup_tracking") or {})
+    last_posted_raw = settings.get("last_backup_posted_at") or tracking.get("last_backup_posted_at")
+    prev_msg_id_raw = settings.get("last_backup_message_id") or tracking.get("last_backup_message_id")
+
+    now_utc = datetime.now(timezone.utc)
+    if last_posted_raw:
+        try:
+            last_dt = datetime.fromisoformat(str(last_posted_raw).strip().replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            if (now_utc - last_dt.astimezone(timezone.utc)).total_seconds() < interval_hours * 3600:
+                return
+        except Exception:
+            pass
+
+    template = (settings.get("tg_backup_message") or DEFAULT_BACKUP_TEMPLATE).strip() or DEFAULT_BACKUP_TEMPLATE
+    msg_text = (
+        template.replace("{backup_link}", backup_url)
+        .replace("{link}", backup_url)
+        .replace("{group_link}", backup_url)
+    )
+
+    try:
+        sent = _tg_api(
+            bot_token,
+            "sendMessage",
+            {"chat_id": chat_id, "text": msg_text, "disable_web_page_preview": False},
+        )
+        new_msg_id = (sent.get("result") or {}).get("message_id")
+    except Exception as send_exc:
+        _tg_log("error", f"Backup group post failed ({chat_id}): {send_exc}")
+        return
+
+    if prev_msg_id_raw:
+        try:
+            prev_mid = int(str(prev_msg_id_raw).strip())
+            try:
+                _tg_api(bot_token, "unpinChatMessage", {"chat_id": chat_id, "message_id": prev_mid})
+            except Exception as unpin_exc:
+                _tg_log("warn", f"Previous backup unpin note (msg={prev_mid}): {unpin_exc}")
+            try:
+                _tg_api(bot_token, "deleteMessage", {"chat_id": chat_id, "message_id": prev_mid})
+            except Exception as del_exc:
+                _tg_log("warn", f"Previous backup delete note (msg={prev_mid}): {del_exc}")
+        except Exception:
+            pass
+
+    if new_msg_id:
+        try:
+            _tg_api(
+                bot_token,
+                "pinChatMessage",
+                {"chat_id": chat_id, "message_id": int(new_msg_id), "disable_notification": True},
+            )
+        except Exception as pin_exc:
+            _tg_log("warn", f"Backup message pin warning (msg={new_msg_id}): {pin_exc}")
+
+    now_iso = now_utc.isoformat()
+    new_mid_str = str(new_msg_id or "")
+    state["backup_tracking"] = {
+        "last_backup_posted_at": now_iso,
+        "last_backup_message_id": new_mid_str,
+    }
+    _save_state(state)
+    try:
+        sb_fetch(
+            "automation_settings?id=eq.1",
+            "PATCH",
+            {"last_backup_posted_at": now_iso, "last_backup_message_id": new_mid_str},
+        )
+    except Exception:
+        pass
+    _tg_log("success", f"Posted & pinned backup group notice in {chat_id} (msg_id={new_mid_str}).")
+
+
 async def poll_telegram_inbox() -> int:
     rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
     settings = rows[0] if rows else {}
@@ -657,7 +778,7 @@ async def poll_telegram_inbox() -> int:
         if not msg:
             continue
 
-        # Auto-delete group join service notifications immediately
+        # Auto-delete group join service notifications and send configurable welcome message
         if msg.get("new_chat_members") or msg.get("new_chat_member"):
             join_chat_id = (msg.get("chat") or {}).get("id")
             join_msg_id = msg.get("message_id")
@@ -677,6 +798,48 @@ async def poll_telegram_inbox() -> int:
                         "warn",
                         f"Could not delete group join notification (chat={join_chat_id}, msg={join_msg_id}): {del_exc}",
                     )
+
+            if join_chat_id and settings.get("tg_welcome_enabled", True) is not False:
+                joined_list = msg.get("new_chat_members") or (
+                    [msg["new_chat_member"]] if msg.get("new_chat_member") else []
+                )
+                human_members = [m for m in joined_list if isinstance(m, dict) and not m.get("is_bot")]
+                welcome_tpl = (
+                    (settings.get("tg_welcome_message") or DEFAULT_WELCOME_TEMPLATE).strip()
+                    or DEFAULT_WELCOME_TEMPLATE
+                )
+                del_delay = max(int(settings.get("tg_welcome_delete_seconds") or 10), 3)
+                for member in human_members:
+                    uid = member.get("id")
+                    first_name = (member.get("first_name") or "Friend").strip()
+                    uname_raw = (member.get("username") or "").strip().lstrip("@")
+                    uname_tag = f"@{uname_raw}" if uname_raw else html.escape(first_name)
+                    mention_tag = (
+                        f'<a href="tg://user?id={uid}">{html.escape(first_name)}</a>'
+                        if uid
+                        else uname_tag
+                    )
+                    welcome_body = (
+                        welcome_tpl.replace("{mention}", mention_tag)
+                        .replace("{username}", uname_tag)
+                        .replace("{first_name}", html.escape(first_name))
+                    )
+                    try:
+                        sent_w = _tg_api(
+                            bot_token,
+                            "sendMessage",
+                            {
+                                "chat_id": join_chat_id,
+                                "text": welcome_body,
+                                "parse_mode": "HTML",
+                                "disable_web_page_preview": True,
+                            },
+                        )
+                        w_mid = (sent_w.get("result") or {}).get("message_id")
+                        if w_mid:
+                            _schedule_welcome_delete(bot_token, join_chat_id, int(w_mid), del_delay)
+                    except Exception as w_exc:
+                        _tg_log("warn", f"Welcome message send failed (chat={join_chat_id}): {w_exc}")
             continue
 
         sender = ((msg.get("from") or {}).get("username") or "").strip().lstrip("@").lower()

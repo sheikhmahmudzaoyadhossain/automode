@@ -511,14 +511,39 @@ export function App() {
   };
 
   const handleSaveSettings = async (patch: Partial<AutomationSettings>) => {
-    const { error } = await supabase
-      .from('automation_settings')
-      .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq('id', 1);
-    if (error) showToast(error.message);
-    else {
-      await refreshAll();
-      showToast('Settings saved.');
+    let workingPatch: Record<string, unknown> = {
+      ...patch,
+      updated_at: new Date().toISOString(),
+    };
+    let strippedCols: string[] = [];
+
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const { error } = await supabase
+        .from('automation_settings')
+        .update(workingPatch)
+        .eq('id', 1);
+      if (!error) {
+        await refreshAll();
+        if (strippedCols.length > 0) {
+          showToast(
+            `Settings saved (run supabase_setup.sql to persist: ${strippedCols.join(', ')}).`,
+            'info'
+          );
+        } else {
+          showToast('Settings saved.');
+        }
+        return;
+      }
+      const match =
+        error.message.match(/Could not find the '([^']+)' column/i) ||
+        error.message.match(/column "([^"]+)" of relation/i);
+      if (match && match[1] && match[1] in workingPatch) {
+        strippedCols.push(match[1]);
+        delete workingPatch[match[1]];
+        continue;
+      }
+      showToast(error.message, 'error');
+      return;
     }
   };
 
@@ -639,13 +664,20 @@ export function App() {
             <TelegramBotView
               settings={settings}
               queue={queue}
-              onSaveTelegram={(token, chatId, delay, adminUsernames) =>
+              onSaveTelegram={(payload) =>
                 handleSaveSettings({
-                  telegram_bot_token: token,
-                  telegram_chat_id: chatId,
-                  telegram_delay_seconds: delay,
-                  telegram_admin_usernames: adminUsernames,
-                  telegram_admin_username: adminUsernames[0] || 'aotoadder',
+                  telegram_bot_token: payload.botToken,
+                  telegram_chat_id: payload.chatId,
+                  telegram_delay_seconds: payload.delaySeconds,
+                  telegram_admin_usernames: payload.adminUsernames,
+                  telegram_admin_username: payload.adminUsernames[0] || 'aotoadder',
+                  tg_welcome_enabled: payload.welcomeEnabled,
+                  tg_welcome_message: payload.welcomeMessage,
+                  tg_welcome_delete_seconds: payload.welcomeDeleteSeconds,
+                  tg_backup_enabled: payload.backupEnabled,
+                  tg_backup_group_url: payload.backupGroupUrl,
+                  tg_backup_message: payload.backupMessage,
+                  tg_backup_interval_hours: payload.backupIntervalHours,
                 })
               }
               onTestPost={async () => {

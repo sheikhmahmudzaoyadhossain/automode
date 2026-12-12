@@ -109,6 +109,15 @@ alter table public.automation_settings add column if not exists social_media_mas
 alter table public.automation_settings add column if not exists telegram_admin_username text not null default 'aotoadder';
 alter table public.automation_settings add column if not exists telegram_admin_usernames jsonb not null default '["aotoadder"]'::jsonb;
 alter table public.automation_settings add column if not exists telegram_update_offset bigint not null default 0;
+alter table public.automation_settings add column if not exists tg_welcome_enabled boolean not null default true;
+alter table public.automation_settings add column if not exists tg_welcome_message text;
+alter table public.automation_settings add column if not exists tg_welcome_delete_seconds integer not null default 10;
+alter table public.automation_settings add column if not exists tg_backup_enabled boolean not null default false;
+alter table public.automation_settings add column if not exists tg_backup_group_url text not null default '';
+alter table public.automation_settings add column if not exists tg_backup_message text;
+alter table public.automation_settings add column if not exists tg_backup_interval_hours integer not null default 24;
+alter table public.automation_settings add column if not exists last_backup_posted_at timestamptz;
+alter table public.automation_settings add column if not exists last_backup_message_id text;
 
 alter table public.automation_settings add column if not exists auto_scrape boolean not null default true;
 alter table public.automation_settings add column if not exists auto_link boolean not null default true;
