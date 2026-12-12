@@ -265,14 +265,12 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
   }
 
   try {
-    const fetchActiveQueueIndex = async () => {
+    const fetchActiveQueueUrls = async () => {
       const urls = new Set();
-      const titles = new Set();
-      const fingerprints = new Set();
       const pageSize = 1000;
       for (let offset = 0; ; offset += pageSize) {
         const rows = await sbFetch(
-          `automation_queue?select=source_post_url,title,video_parts&limit=${pageSize}&offset=${offset}`
+          `automation_queue?select=source_post_url&limit=${pageSize}&offset=${offset}`
         );
         if (!rows || rows.length === 0) break;
         for (const r of rows) {
@@ -281,45 +279,19 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
             urls.add(rawUrl);
             urls.add(rawUrl.replace(/\/+$/, ''));
           }
-          const t = String(r.title || '').trim().toLowerCase();
-          if (
-            t &&
-            !['official collection', 'telegram upload', 'dn - official', 'dn official'].includes(t) &&
-            !t.startsWith('video part ')
-          ) {
-            titles.add(t);
-          }
-          if (Array.isArray(r.video_parts) && r.video_parts.length > 0) {
-            fingerprints.add(r.video_parts.map((p) => String(p).trim()).join('|'));
-          }
         }
         if (rows.length < pageSize) break;
       }
-      return { urls, titles, fingerprints };
+      return urls;
     };
 
-    const queueIndex = skipDuplicates
-      ? await fetchActiveQueueIndex()
-      : { urls: new Set(), titles: new Set(), fingerprints: new Set() };
-    const existingUrls = queueIndex.urls;
+    const existingUrls = skipDuplicates ? await fetchActiveQueueUrls() : new Set();
 
     const result = await scrapeUniversalSource(source.url, existingUrls, 250);
-    let skipped = result.skipped;
+    const skipped = result.skipped;
     const toInsert = [];
 
     for (const item of result.candidates) {
-      const cleanedTitle = cleanScrapedTitle(item.title, item.source_post_url, source.name);
-      const normTitle = String(cleanedTitle || '').trim().toLowerCase();
-      const fp = Array.isArray(item.video_parts)
-        ? item.video_parts.map((p) => String(p).trim()).join('|')
-        : '';
-      if (
-        skipDuplicates &&
-        ((normTitle && queueIndex.titles.has(normTitle)) || (fp && queueIndex.fingerprints.has(fp)))
-      ) {
-        skipped++;
-        continue;
-      }
       let finalThumb = item.thumbnail_url;
       let r2Key = null;
       if (settings?.r2_enabled && isR2Configured(settings)) {

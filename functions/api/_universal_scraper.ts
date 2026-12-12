@@ -419,8 +419,8 @@ export async function scrapeUniversalSource(
               '';
             const imgs = extractImagesFromFragment(bodyHtml, postUrl, thumb);
             const title = decodeHtmlEntities(entry.title?.$t || 'Untitled Video');
-            const parts = [...videos, ...imgs];
-            if (thumb && parts.length > 0) {
+            const parts = Array.from(new Set([...videos, ...imgs]));
+            if (parts.length > 0 && (videos.length > 0 || thumb)) {
               candidates.push({
                 source_post_url: postUrl,
                 title,
