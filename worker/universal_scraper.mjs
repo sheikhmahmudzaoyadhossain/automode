@@ -293,7 +293,7 @@ export function extractPostMedia(
   return { source_post_url: postUrl, title, thumbnail_url, video_parts: allParts };
 }
 
-export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 250) {
+export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 500) {
   const parsedSource = new URL(sourceUrl);
   const origin = parsedSource.origin;
   const normalizedExisting = new Set();
@@ -314,8 +314,8 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
       const candidates = [];
       let skipped = 0;
       let totalScraped = 0;
-      const pageSize = 50;
-      for (let startIndex = 1; startIndex <= 501; startIndex += pageSize) {
+      const pageSize = 150;
+      for (let startIndex = 1; startIndex <= 3001; startIndex += pageSize) {
         const feedRes = await fetchWithTimeoutRetry(
           `${origin}/feeds/posts/default?alt=json&max-results=${pageSize}&start-index=${startIndex}`,
           { headers: { ...BROWSER_HEADERS, Accept: 'application/json' } }
@@ -342,7 +342,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
             if (candidates.length >= maxNewPosts) break;
           }
         }
-        if (entries.length < pageSize || candidates.length >= maxNewPosts) break;
+        if (candidates.length >= maxNewPosts) break;
       }
       if (totalScraped > 0) {
         return { scraped: totalScraped, skipped, candidates, strategy: 'blogger-json' };
@@ -500,7 +500,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
     return nextPages;
   };
 
-  while (listingQueue.length > 0 && visitedListings.size < 15) {
+  while (listingQueue.length > 0 && visitedListings.size < 30) {
     const listUrl = listingQueue.shift();
     if (!listUrl || visitedListings.has(listUrl)) continue;
     visitedListings.add(listUrl);
@@ -515,7 +515,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
       if (!html) continue;
       const morePages = extractListingLinksAndPosts(html, listUrl);
       for (const np of morePages) {
-        if (!visitedListings.has(np) && !listingQueue.includes(np) && listingQueue.length + visitedListings.size < 20) {
+        if (!visitedListings.has(np) && !listingQueue.includes(np) && listingQueue.length + visitedListings.size < 40) {
           listingQueue.push(np);
         }
       }

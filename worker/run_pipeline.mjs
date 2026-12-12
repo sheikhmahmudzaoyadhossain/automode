@@ -287,7 +287,7 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
 
     const existingUrls = skipDuplicates ? await fetchActiveQueueUrls() : new Set();
 
-    const result = await scrapeUniversalSource(source.url, existingUrls, 250);
+    const result = await scrapeUniversalSource(source.url, existingUrls, 500);
     const skipped = result.skipped;
     const toInsert = [];
 

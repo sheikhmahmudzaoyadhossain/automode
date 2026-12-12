@@ -322,7 +322,8 @@ export async function scrapeSource(
     const existingUrls = skipDuplicates ? await fetchActiveQueueUrls() : new Set<string>();
 
     const counter: SubrequestCounter = { count: 2, limit: 20 };
-    const result = await scrapeUniversalSource(source.url, existingUrls, 2, counter);
+    const maxBatch = r2Cfg?.r2_enabled && isR2Configured(r2Cfg) ? 5 : 25;
+    const result = await scrapeUniversalSource(source.url, existingUrls, maxBatch, counter);
     scraped = result.scraped;
     skipped = result.skipped;
 

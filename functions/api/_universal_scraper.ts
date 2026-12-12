@@ -374,70 +374,80 @@ export async function scrapeUniversalSource(
     homeHtml
   );
 
-  // 1. Blogger / Blogspot (only if hostname/meta indicates Blogger; silent fallthrough on 404/non-JSON)
+  // 1. Blogger / Blogspot (paginate start-index with max-results=150)
   if ((isBlogspotHost || isBloggerMeta) && counter.count < counter.limit) {
     try {
-      counter.count++;
-      const feedRes = await fetch(`${origin}/feeds/posts/default?alt=json&max-results=50`, {
-        headers: { ...BROWSER_HEADERS, Accept: 'application/json' },
-      });
-      if (feedRes.ok) {
-        const raw = await feedRes.text();
-        if (!raw.trimStart().startsWith('<')) {
-          const json = JSON.parse(raw) as {
-            feed?: {
-              entry?: Array<{
-                title?: { $t?: string };
-                content?: { $t?: string };
-                summary?: { $t?: string };
-                media$thumbnail?: { url?: string };
-                link?: Array<{ rel?: string; href?: string }>;
-              }>;
-            };
-          };
-          const entries = json.feed?.entry || [];
-          const candidates: ScrapedPostCandidate[] = [];
-          let skipped = 0;
-          let remainingNew = 0;
+      const candidates: ScrapedPostCandidate[] = [];
+      let skipped = 0;
+      let remainingNew = 0;
+      let totalScraped = 0;
+      const pageSize = 150;
 
-          for (const entry of entries) {
-            const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
-            if (!postUrl) continue;
-            if (normalizedExisting.has(normalizeUrl(postUrl))) {
-              skipped++;
-              continue;
-            }
-            if (candidates.length >= maxNewPosts || counter.count >= counter.limit) {
-              remainingNew++;
-              continue;
-            }
-            const bodyHtml = entry.content?.$t || entry.summary?.$t || '';
-            const videos = extractVideosFromFragment(bodyHtml, postUrl);
-            const thumb =
-              extractImagesFromFragment(bodyHtml, postUrl)[0] ||
-              entry.media$thumbnail?.url ||
-              '';
-            const imgs = extractImagesFromFragment(bodyHtml, postUrl, thumb);
-            const title = decodeHtmlEntities(entry.title?.$t || 'Untitled Video');
-            const parts = Array.from(new Set([...videos, ...imgs]));
-            if (parts.length > 0 && (videos.length > 0 || thumb)) {
-              candidates.push({
-                source_post_url: postUrl,
-                title,
-                thumbnail_url: thumb,
-                video_parts: parts,
-              });
-            }
-          }
-          return {
-            scraped: entries.length,
-            skipped,
-            candidates,
-            has_more_scrape: remainingNew > 0,
-            remaining_scrape_estimate: remainingNew,
-            strategy: 'blogger-json',
+      for (let startIndex = 1; startIndex <= 1501 && counter.count < counter.limit; startIndex += pageSize) {
+        counter.count++;
+        const feedRes = await fetch(
+          `${origin}/feeds/posts/default?alt=json&max-results=${pageSize}&start-index=${startIndex}`,
+          { headers: { ...BROWSER_HEADERS, Accept: 'application/json' } }
+        );
+        if (!feedRes.ok) break;
+        const raw = await feedRes.text();
+        if (raw.trimStart().startsWith('<')) break;
+        const json = JSON.parse(raw) as {
+          feed?: {
+            entry?: Array<{
+              title?: { $t?: string };
+              content?: { $t?: string };
+              summary?: { $t?: string };
+              media$thumbnail?: { url?: string };
+              link?: Array<{ rel?: string; href?: string }>;
+            }>;
           };
+        };
+        const entries = json.feed?.entry || [];
+        if (entries.length === 0) break;
+        totalScraped += entries.length;
+
+        for (const entry of entries) {
+          const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
+          if (!postUrl) continue;
+          if (normalizedExisting.has(normalizeUrl(postUrl))) {
+            skipped++;
+            continue;
+          }
+          if (candidates.length >= maxNewPosts || counter.count >= counter.limit) {
+            remainingNew++;
+            continue;
+          }
+          const bodyHtml = entry.content?.$t || entry.summary?.$t || '';
+          const videos = extractVideosFromFragment(bodyHtml, postUrl);
+          const thumb =
+            extractImagesFromFragment(bodyHtml, postUrl)[0] ||
+            entry.media$thumbnail?.url ||
+            '';
+          const imgs = extractImagesFromFragment(bodyHtml, postUrl, thumb);
+          const title = decodeHtmlEntities(entry.title?.$t || 'Untitled Video');
+          const parts = Array.from(new Set([...videos, ...imgs]));
+          if (parts.length > 0 && (videos.length > 0 || thumb)) {
+            candidates.push({
+              source_post_url: postUrl,
+              title,
+              thumbnail_url: thumb,
+              video_parts: parts,
+            });
+          }
         }
+        if (entries.length < pageSize) break;
+      }
+
+      if (totalScraped > 0) {
+        return {
+          scraped: totalScraped,
+          skipped,
+          candidates,
+          has_more_scrape: remainingNew > 0,
+          remaining_scrape_estimate: remainingNew,
+          strategy: 'blogger-json',
+        };
       }
     } catch {
       // Silently fall through to WordPress / RSS / HTML crawler

@@ -317,7 +317,7 @@ export function App() {
       let hasMoreTelegram = Boolean(res.summary?.has_more_telegram);
 
       let guard = 0;
-      while (hasMoreScrape && (stage === 'scrape' || stage === 'all') && guard < 10) {
+      while (hasMoreScrape && (stage === 'scrape' || stage === 'all') && guard < 50) {
         guard++;
         const nextScrape = await callApi<{ ok: boolean; summary?: PipelineSummary }>(
           '/api/run-pipeline',
