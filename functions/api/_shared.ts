@@ -622,7 +622,6 @@ export async function uploadQueueItem(
     );
 
     return updated;
-    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await sbFetch(env, `automation_queue?id=eq.${item.id}`, {
