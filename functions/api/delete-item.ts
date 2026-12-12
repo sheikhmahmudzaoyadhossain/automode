@@ -33,17 +33,23 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
 
     const item = rows[0];
-    const r2Key = item.r2_key || extractR2KeyFromPublicUrl(settings, item.thumbnail_url);
+    const r2Keys = new Set<string>();
+    const addR2Url = (url: string | null | undefined) => {
+      const k = extractR2KeyFromPublicUrl(settings, (url || '').trim());
+      if (k) r2Keys.add(k);
+    };
 
-    if (r2Key) {
-      try {
-        await deleteFromR2(settings, r2Key);
-      } catch {
-        // Non-fatal
+    if (item.r2_key?.trim()) {
+      r2Keys.add(item.r2_key.trim());
+    }
+    addR2Url(item.thumbnail_url);
+    if (Array.isArray(item.video_parts)) {
+      for (const partUrl of item.video_parts) {
+        if (typeof partUrl === 'string') addR2Url(partUrl);
       }
     }
 
-    // 1. Delete from destination website (Dekhbi Naki Supabase videos + sub_videos)
+    // 1. Collect destination R2 media URLs and delete from destination website (Dekhbi Naki Supabase)
     let websiteDeleted = false;
     let websiteNote = 'not uploaded';
     if (
@@ -53,6 +59,23 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     ) {
       try {
         const vidId = encodeURIComponent(item.destination_video_id);
+        const [destVideos, destSubs] = await Promise.all([
+          destSbFetch<Array<{ thumbnail_url?: string | null }>>(
+            settings,
+            `videos?id=eq.${vidId}&select=thumbnail_url`
+          ).catch(() => []),
+          destSbFetch<Array<{ video_url?: string | null; thumbnail_url?: string | null }>>(
+            settings,
+            `sub_videos?video_id=eq.${vidId}&select=video_url,thumbnail_url`
+          ).catch(() => []),
+        ]);
+
+        for (const dv of destVideos || []) addR2Url(dv.thumbnail_url);
+        for (const ds of destSubs || []) {
+          addR2Url(ds.video_url);
+          addR2Url(ds.thumbnail_url);
+        }
+
         await destSbFetch(settings, `sub_videos?video_id=eq.${vidId}`, { method: 'DELETE' });
         await destSbFetch(settings, `videos?id=eq.${vidId}`, { method: 'DELETE' });
         websiteDeleted = true;
@@ -63,6 +86,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }`;
       }
     }
+
+    // Delete all collected R2 objects (cover thumbnail + all video/image parts)
+    const keysArray = Array.from(r2Keys);
+    if (keysArray.length > 0) {
+      await Promise.allSettled(keysArray.map((k) => deleteFromR2(settings, k)));
+    }
+    const r2Key = keysArray[0] || '';
 
     // 2. Delete from Telegram channel via Bot API
     let telegramDeleted = false;

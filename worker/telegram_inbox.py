@@ -38,11 +38,13 @@ WORKER_DIR = Path(__file__).resolve().parent
 if str(WORKER_DIR) not in sys.path:
     sys.path.insert(0, str(WORKER_DIR))
 
-from fb_page_photo_scraper import sb_fetch, upload_bytes_to_r2
+from fb_page_photo_scraper import ENV, sb_fetch, upload_bytes_to_r2
 from video_thumb_gen import extract_video_frame
 
 OFFSET_FILE = WORKER_DIR / ".tg_offset.txt"
 STATE_FILE = WORKER_DIR / ".tg_inbox_state.json"
+TEMP_MEDIA_DIR = WORKER_DIR / "tmp_media"
+BOT_API_MAX_BYTES = 19 * 1024 * 1024  # 19 MB; >19MB uses Telethon MTProto (up to 2 GB)
 
 DEFAULT_WELCOME_TEMPLATE = (
     "Welcome to our community {mention}! Here we try to find everything for you so stay tuned and enjoy your content and don't forget to invite your friend.\n"
@@ -210,6 +212,151 @@ def _upload_to_r2_with_retry(
     return fallback_url, False
 
 
+def cleanup_old_temp_files(max_age_seconds: int = 3600) -> int:
+    """Remove any orphaned temp/cache files older than max_age_seconds from VPS disk."""
+    removed = 0
+    now = time.time()
+    for folder in (TEMP_MEDIA_DIR, WORKER_DIR / "downloads", WORKER_DIR / "cache"):
+        if not folder.exists() or not folder.is_dir():
+            continue
+        for entry in folder.iterdir():
+            if not entry.is_file():
+                continue
+            try:
+                if now - entry.stat().st_mtime >= max_age_seconds:
+                    entry.unlink(missing_ok=True)
+                    removed += 1
+            except Exception:
+                pass
+    if removed > 0:
+        _tg_log("info", f"Cleaned up {removed} orphaned temp file(s) from VPS storage.")
+    return removed
+
+
+def _resolve_telethon_creds(settings: dict) -> tuple[int, str]:
+    raw_id = (
+        os.environ.get("TELEGRAM_API_ID")
+        or ENV.get("TELEGRAM_API_ID")
+        or str(settings.get("telegram_api_id") or "")
+    ).strip()
+    api_hash = (
+        os.environ.get("TELEGRAM_API_HASH")
+        or ENV.get("TELEGRAM_API_HASH")
+        or str(settings.get("telegram_api_hash") or "")
+    ).strip()
+    if not raw_id or not api_hash:
+        raise RuntimeError(
+            "TELEGRAM_API_ID and TELEGRAM_API_HASH are required in .env to download videos > 19MB via Telethon MTProto."
+        )
+    try:
+        api_id = int(raw_id)
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid TELEGRAM_API_ID '{raw_id}': must be an integer.") from exc
+    return api_id, api_hash
+
+
+async def _download_via_telethon(
+    bot_token: str,
+    settings: dict,
+    chat_id: int | str,
+    message_id: int,
+    dest_path: Path,
+) -> Path:
+    """Download large Telegram videos (up to 2 GB) via Telethon MTProto directly to disk."""
+    from telethon import TelegramClient
+
+    api_id, api_hash = _resolve_telethon_creds(settings)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    session_path = str(WORKER_DIR / ".tg_telethon_bot")
+    client = TelegramClient(session_path, api_id, api_hash)
+    await client.start(bot_token=bot_token)
+    try:
+        peer = int(chat_id) if str(chat_id).lstrip("-").isdigit() else chat_id
+        msg = await client.get_messages(peer, ids=int(message_id))
+        if not msg or not msg.media:
+            raise RuntimeError(
+                f"Telethon could not find media on chat={chat_id}, message_id={message_id}."
+            )
+        downloaded = await client.download_media(msg, file=str(dest_path))
+        if not downloaded or not Path(downloaded).exists():
+            raise RuntimeError(
+                f"Telethon download produced no file for message_id={message_id}."
+            )
+        return Path(downloaded)
+    finally:
+        await client.disconnect()
+
+
+def _upload_file_to_r2_multipart(
+    settings: dict,
+    r2_key: str,
+    local_path: Path,
+    content_type: str = "video/mp4",
+) -> str:
+    """Stream/multipart-upload a local file to Cloudflare R2 using boto3 without exhausting RAM."""
+    import boto3
+    from boto3.s3.transfer import TransferConfig
+
+    account_id = (os.environ.get("R2_ACCOUNT_ID") or ENV.get("R2_ACCOUNT_ID") or "").strip()
+    env_endpoint = (
+        os.environ.get("R2_ENDPOINT")
+        or ENV.get("R2_ENDPOINT")
+        or (f"https://{account_id}.r2.cloudflarestorage.com" if account_id else "")
+    ).strip()
+    endpoint = (settings.get("r2_endpoint") or env_endpoint).strip().rstrip("/")
+    bucket = (
+        settings.get("r2_bucket_name")
+        or os.environ.get("R2_BUCKET_NAME")
+        or ENV.get("R2_BUCKET_NAME")
+        or ""
+    ).strip().strip("/")
+    access_key = (
+        settings.get("r2_access_key_id")
+        or os.environ.get("R2_ACCESS_KEY_ID")
+        or ENV.get("R2_ACCESS_KEY_ID")
+        or ""
+    ).strip()
+    secret_key = (
+        settings.get("r2_secret_access_key")
+        or os.environ.get("R2_SECRET_ACCESS_KEY")
+        or ENV.get("R2_SECRET_ACCESS_KEY")
+        or ""
+    ).strip()
+    public_url = (
+        settings.get("r2_public_url")
+        or os.environ.get("R2_PUBLIC_URL")
+        or ENV.get("R2_PUBLIC_URL")
+        or ""
+    ).strip().rstrip("/")
+
+    if not all([endpoint, bucket, access_key, secret_key, public_url]):
+        raise RuntimeError("Cloudflare R2 credentials are incomplete in automation_settings or .env.")
+
+    clean_key = re.sub(r"[^A-Za-z0-9._/-]", "_", r2_key.lstrip("/"))
+    clean_ct = (content_type or "video/mp4").split(";")[0].strip() or "video/mp4"
+
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name="auto",
+    )
+    transfer_cfg = TransferConfig(
+        multipart_threshold=8 * 1024 * 1024,
+        multipart_chunksize=8 * 1024 * 1024,
+        max_concurrency=4,
+    )
+    s3.upload_file(
+        str(local_path),
+        bucket,
+        clean_key,
+        ExtraArgs={"ContentType": clean_ct, "CacheControl": "public, max-age=31536000"},
+        Config=transfer_cfg,
+    )
+    return f"{public_url}/{clean_key}"
+
+
 def _load_offset(settings: dict) -> int:
     db_off = int(settings.get("telegram_update_offset") or 0)
     file_off = 0
@@ -343,6 +490,7 @@ def _normalize_msg(msg: dict, sender: str) -> dict | None:
         "text": text,
         "caption": caption,
         "video_file_id": (vid or {}).get("file_id"),
+        "video_file_size": int((vid or {}).get("file_size") or 0),
         "video_unique_id": (vid or {}).get("file_unique_id") or "",
         "video_name": (vid or {}).get("file_name") or "",
         "video_mime": (vid or {}).get("mime_type") or "video/mp4",
@@ -502,34 +650,73 @@ async def _process_upload_blocks(
 
         # 2. Multi-part videos in ascending message_id order (Part 1, Part 2, Part 3...)
         for vidx, vm in enumerate(video_items, start=1):
-            try:
-                v_bytes, fpath, v_dl = _download_tg_file(bot_token, vm["video_file_id"])
-            except Exception as v_exc:
-                _tg_log("warn", f"Video Part {vidx} Telegram download warning (msg {vm['message_id']}): {v_exc}")
-                fallback_ref = f"tg://file_id/{vm['video_file_id']}"
-                video_urls.append(fallback_ref)
-                media_url_by_msg_id[int(vm["message_id"])] = fallback_ref
-                v_dl = ""
-                v_bytes = b""
-                fpath = ""
+            if not use_r2:
+                err_msg = f"Video Part {vidx} skipped (msg {vm['message_id']}): R2 storage is disabled."
+                _tg_log("error", err_msg)
+                continue
 
-            if v_dl:
-                if use_r2:
-                    ext = _sanitize_ext(fpath, ".mp4")
-                    vkey = f"inbox-videos/tg_{first_msg_id}_part{vidx}{ext}"
-                    v_url, _ = _upload_to_r2_with_retry(
-                        settings,
-                        vkey,
-                        v_bytes,
-                        vm.get("video_mime") or "video/mp4",
-                        v_dl,
-                        f"Video Part {vidx}",
-                        vm["message_id"],
+            file_size = int(vm.get("video_file_size") or 0)
+            ext = _sanitize_ext(vm.get("video_name") or "", ".mp4")
+            TEMP_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+            local_tmp_path: Path | None = TEMP_MEDIA_DIR / f"tg_{first_msg_id}_part{vidx}_{int(time.time())}{ext}"
+            video_mime = vm.get("video_mime") or "video/mp4"
+
+            try:
+                downloaded_via_bot = False
+                if 0 < file_size <= BOT_API_MAX_BYTES:
+                    try:
+                        v_bytes, fpath, _v_dl = _download_tg_file(bot_token, vm["video_file_id"])
+                        ext = _sanitize_ext(fpath, ext)
+                        local_tmp_path = TEMP_MEDIA_DIR / f"tg_{first_msg_id}_part{vidx}_{int(time.time())}{ext}"
+                        local_tmp_path.write_bytes(v_bytes)
+                        downloaded_via_bot = True
+                    except Exception as bot_exc:
+                        if "file is too big" not in str(bot_exc).lower():
+                            _tg_log("warn", f"Bot API download failed for Part {vidx}, trying Telethon MTProto: {bot_exc}")
+
+                if not downloaded_via_bot:
+                    _tg_log(
+                        "info",
+                        f"Video Part {vidx} (msg {vm['message_id']}, {file_size / (1024 * 1024):.1f} MB) using Telethon MTProto (up to 2 GB)...",
                     )
-                else:
-                    v_url = v_dl
+                    local_tmp_path = await _download_via_telethon(
+                        bot_token=bot_token,
+                        settings=settings,
+                        chat_id=vm["chat_id"],
+                        message_id=vm["message_id"],
+                        dest_path=local_tmp_path,
+                    )
+                    ext = _sanitize_ext(local_tmp_path.name, ext)
+
+                vkey = f"inbox-videos/tg_{first_msg_id}_part{vidx}{ext}"
+                v_url = ""
+                last_r2_exc: Exception | None = None
+                for attempt in range(1, 4):
+                    try:
+                        v_url = _upload_file_to_r2_multipart(settings, vkey, local_tmp_path, video_mime)
+                        break
+                    except Exception as r2_exc:
+                        last_r2_exc = r2_exc
+                        _tg_log("warn", f"Video Part {vidx} multipart R2 upload attempt {attempt}/3 failed: {r2_exc}")
+                        if attempt < 3:
+                            time.sleep(1.5 * attempt)
+
+                if not v_url:
+                    raise RuntimeError(f"Multipart R2 upload failed after 3 attempts: {last_r2_exc}")
+
                 video_urls.append(v_url)
                 media_url_by_msg_id[int(vm["message_id"])] = v_url
+            except Exception as v_exc:
+                err_msg = f"Video Part {vidx} skipped (msg {vm['message_id']}): {v_exc}"
+                _tg_log("error", err_msg)
+                _reply_tg(bot_token, reply_chat_id, f"⚠️ {err_msg}")
+                continue
+            finally:
+                if local_tmp_path and local_tmp_path.exists():
+                    try:
+                        local_tmp_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
 
             if not thumb_url and vm.get("video_thumb_file_id"):
                 try:
@@ -740,6 +927,7 @@ async def maybe_post_backup_group_notice(settings: dict) -> None:
 
 
 async def poll_telegram_inbox() -> int:
+    cleanup_old_temp_files(3600)
     rows = sb_fetch("automation_settings?id=eq.1&select=*&limit=1") or []
     settings = rows[0] if rows else {}
     bot_token = (settings.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
