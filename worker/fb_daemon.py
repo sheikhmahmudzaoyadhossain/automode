@@ -289,7 +289,7 @@ async def daemon_loop():
                         tg_queued,
                     )
                     should_run_pipeline = True
-                elif master_auto_mode and (now - last_pipeline_run_mono >= 30.0):
+                elif (auto_upload_on or auto_link_on or auto_tg_on) and (now - last_pipeline_run_mono >= 30.0):
                     pending_work = False
                     if auto_upload_on:
                         u_rows = sb_fetch("automation_queue?upload_status=eq.pending&select=id&limit=1") or []
