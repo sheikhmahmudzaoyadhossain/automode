@@ -102,16 +102,27 @@ export function cleanScrapedTitle(
   sourceUrl = '',
   sourceName = ''
 ): string {
-  let title = decodeHtmlEntities(rawTitle || '');
-  if (!title) return 'Untitled';
+  let title = decodeHtmlEntities(rawTitle || '').normalize('NFKC');
+  if (!title) return 'DN - Official';
 
-  // 1. Strip generic trailing SEO suffixes
-  title = title.replace(
-    /\s*[-–—|•»:]\s*(?:Watch\s*(?:&|and)?\s*Download|Watch\s+Online|Free\s+Download|Download\s+Now|Free\s+Porn|Full\s+Video|HD\s+Video)\b.*$/i,
-    ''
-  );
+  // 1. Replace external site/brand names (including normalized Unicode variants) with DN Official
+  title = title
+    .replace(/\bsociety\s*[\|\-–—•:]*\s*official\b/gi, 'DN Official')
+    .replace(/\bunic\s*society\b/gi, 'DN Official')
+    .replace(/\bunicsociety\d*\b/gi, 'DN Official')
+    .replace(/\bspicymms(?:\.com)?\b/gi, 'DN Official');
 
-  // 2. Strip trailing separator + site brand/domain token
+  // 2. Strip URLs, @handles, and generic trailing SEO suffixes
+  title = title
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\bt\.me\/\S+/gi, ' ')
+    .replace(/(?:^|\s)@[a-z0-9_]{3,}/gi, ' ')
+    .replace(
+      /\s*[-–—|•»:]\s*(?:Watch\s*(?:&|and)?\s*Download|Watch\s+Online|Free\s+Download|Download\s+Now|Free\s+Porn|Full\s+Video|HD\s+Video)\b.*$/i,
+      ''
+    );
+
+  // 3. Strip trailing separator + site brand/domain token
   const brandTokens: string[] = [];
   if (sourceUrl) {
     try {
@@ -134,8 +145,36 @@ export function cleanScrapedTitle(
     title = title.replace(re, '');
   }
 
-  title = title.replace(/[\s\-–—|•»:]+$/g, '').trim();
-  return title || decodeHtmlEntities(rawTitle) || 'Untitled';
+  title = title
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—|•»:.,]+|[\s\-–—|•»:.,]+$/g, '')
+    .trim();
+
+  // 4. Smart shortening for overly long titles (> 72 chars)
+  if (title.length > 72) {
+    const firstClause = title.split(/\s*[|—–\n]\s*/)[0]?.trim() || '';
+    if (firstClause.length >= 18 && firstClause.length <= 72) {
+      title = firstClause;
+    } else {
+      const cut = title.slice(0, 72);
+      const lastSpace = cut.lastIndexOf(' ');
+      title = (lastSpace >= 28 ? cut.slice(0, lastSpace) : cut).replace(/[\s\-–—|•»:.,]+$/g, '').trim();
+    }
+  }
+
+  // 5. Fallback to DN - Official if empty, noisy, or unusable
+  const alphaCount = (title.match(/[\p{L}\p{N}]/gu) || []).length;
+  const lower = title.toLowerCase();
+  if (
+    alphaCount < 3 ||
+    /^(?:untitled|official\s*collection|video|post|blog[\s\-_]*post\d*|telegram\s*upload|video\s*part\s*[\d\-]+)$/i.test(
+      lower
+    )
+  ) {
+    return 'DN - Official';
+  }
+
+  return title;
 }
 
 function isolateMainContent(html: string): string {

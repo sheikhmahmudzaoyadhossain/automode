@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,6 +49,42 @@ def _tg_log(level: str, message: str) -> None:
         sb_fetch("automation_logs", "POST", {"stage": "TELEGRAM", "level": level, "message": message})
     except Exception:
         pass
+
+
+def clean_inbox_title(raw_title: str) -> str:
+    """Normalize Unicode fonts, replace external brands with DN Official, shorten long titles, or fallback to DN - Official."""
+    title = unicodedata.normalize("NFKC", str(raw_title or "")).strip()
+    if not title:
+        return "DN - Official"
+
+    title = re.sub(r"\bsociety\s*[\|\-–—•:]*\s*official\b", "DN Official", title, flags=re.IGNORECASE)
+    title = re.sub(r"\bunic\s*society\b", "DN Official", title, flags=re.IGNORECASE)
+    title = re.sub(r"\bunicsociety\d*\b", "DN Official", title, flags=re.IGNORECASE)
+    title = re.sub(r"\bspicymms(?:\.com)?\b", "DN Official", title, flags=re.IGNORECASE)
+
+    title = re.sub(r"https?://\S+", " ", title, flags=re.IGNORECASE)
+    title = re.sub(r"\bt\.me/\S+", " ", title, flags=re.IGNORECASE)
+    title = re.sub(r"(?:^|\s)@[a-z0-9_]{3,}", " ", title, flags=re.IGNORECASE)
+    title = re.sub(r"\s+", " ", title).strip(" \t\r\n-–—|•»:.,")
+
+    if len(title) > 72:
+        first_clause = re.split(r"\s*[|—–\n]\s*", title)[0].strip()
+        if 18 <= len(first_clause) <= 72:
+            title = first_clause
+        else:
+            cut = title[:72]
+            last_space = cut.rfind(" ")
+            title = (cut[:last_space] if last_space >= 28 else cut).rstrip(" \t\r\n-–—|•»:.,").strip()
+
+    alnum_count = sum(1 for ch in title if ch.isalnum())
+    lower = title.lower()
+    if alnum_count < 3 or re.fullmatch(
+        r"(?:untitled|official\s*collection|video|post|blog[\s\-_]*post\d*|telegram\s*upload|video\s*part\s*[\d\-]+)",
+        lower,
+    ):
+        return "DN - Official"
+
+    return title
 
 
 def _sanitize_url(url: str) -> str:
@@ -235,7 +272,11 @@ def _fetch_active_queue_index() -> tuple[set[str], set[str]]:
             if u:
                 active_urls.add(u)
             t = (r.get("title") or "").strip().lower()
-            if t and t != "telegram upload" and not t.startswith("video part "):
+            if (
+                t
+                and t not in ("telegram upload", "dn - official", "dn official")
+                and not t.startswith("video part ")
+            ):
                 active_titles.add(t)
         if len(rows) < limit:
             break
@@ -273,6 +314,10 @@ def _normalize_msg(msg: dict, sender: str) -> dict | None:
 
     photos = msg.get("photo") or []
     best_photo = photos[-1] if isinstance(photos, list) and photos else None
+    photo_mime = "image/jpeg"
+    if not best_photo and doc and str(doc.get("mime_type") or "").lower().startswith("image/"):
+        best_photo = doc
+        photo_mime = doc.get("mime_type") or "image/jpeg"
 
     if not text and not caption and not vid and not best_photo:
         return None
@@ -291,6 +336,7 @@ def _normalize_msg(msg: dict, sender: str) -> dict | None:
         "video_thumb_file_id": (thumb_obj or {}).get("file_id"),
         "photo_file_id": (best_photo or {}).get("file_id"),
         "photo_unique_id": (best_photo or {}).get("file_unique_id") or "",
+        "photo_mime": photo_mime,
     }
 
 
@@ -379,11 +425,8 @@ async def _process_upload_blocks(
             and not (m.get("text") or "").strip().startswith("/")
         ]
         title_parts = photo_captions if photo_captions else standalone_texts
-        part_count = len(video_items) or len(photo_items)
-        default_title = (
-            f"Video Part 1-{part_count}" if part_count > 1 else "Telegram Upload"
-        )
-        title = " — ".join(dict.fromkeys(title_parts))[:200] if title_parts else default_title
+        raw_title = " — ".join(dict.fromkeys(title_parts)) if title_parts else ""
+        title = clean_inbox_title(raw_title)
 
         file_uids = sorted(
             [m.get("video_unique_id") or str(m["message_id"]) for m in video_items]
@@ -398,7 +441,7 @@ async def _process_upload_blocks(
             continue
 
         norm_title = title.strip().lower()
-        if norm_title in active_titles:
+        if norm_title not in ("dn - official", "dn official") and norm_title in active_titles:
             skipped_dups += 1
             continue
 
@@ -412,31 +455,37 @@ async def _process_upload_blocks(
 
         thumb_url = ""
         r2_key = None
-        photo_urls: list[str] = []
+        thumb_photo_msg_id: int | None = None
+        if photo_items:
+            captioned = next((pm for pm in photo_items if (pm.get("caption") or "").strip()), None)
+            thumb_photo_msg_id = int((captioned or photo_items[0])["message_id"])
+
+        media_url_by_msg_id: dict[int, str] = {}
         video_urls: list[str] = []
 
-        # 1. Custom thumbnail photo(s) attached in block
+        # 1. Download & upload EVERY photo/image in the block (dedicated thumbnail + any extra photos)
         for pidx, pm in enumerate(photo_items, start=1):
             try:
                 p_bytes, fpath, p_dl = _download_tg_file(bot_token, pm["photo_file_id"])
             except Exception as p_exc:
-                _tg_log("warn", f"Custom thumbnail download warning (msg {pm['message_id']}): {p_exc}")
+                _tg_log("warn", f"Photo {pidx} download warning (msg {pm['message_id']}): {p_exc}")
                 continue
+            pm_mime = (pm.get("photo_mime") or "image/jpeg").split(";")[0].strip() or "image/jpeg"
             if use_r2:
                 ext = _sanitize_ext(fpath, ".jpg")
-                pkey = f"thumbnails/tg_{first_msg_id}_custom{pidx}{ext}"
+                pkey = f"thumbnails/tg_{first_msg_id}_img{pidx}{ext}"
                 p_url, uploaded = _upload_to_r2_with_retry(
-                    settings, pkey, p_bytes, "image/jpeg", p_dl, f"Custom thumbnail {pidx}", pm["message_id"]
+                    settings, pkey, p_bytes, pm_mime, p_dl, f"Photo {pidx}", pm["message_id"]
                 )
-                photo_urls.append(p_url)
-                if not thumb_url:
-                    thumb_url = p_url
-                    if uploaded:
-                        r2_key = pkey
             else:
-                photo_urls.append(p_dl)
-                if not thumb_url:
-                    thumb_url = p_dl
+                pkey = None
+                p_url, uploaded = p_dl, False
+
+            media_url_by_msg_id[int(pm["message_id"])] = p_url
+            if int(pm["message_id"]) == thumb_photo_msg_id or not thumb_url:
+                thumb_url = p_url
+                if uploaded and pkey:
+                    r2_key = pkey
 
         # 2. Multi-part videos in ascending message_id order (Part 1, Part 2, Part 3...)
         for vidx, vm in enumerate(video_items, start=1):
@@ -444,7 +493,9 @@ async def _process_upload_blocks(
                 v_bytes, fpath, v_dl = _download_tg_file(bot_token, vm["video_file_id"])
             except Exception as v_exc:
                 _tg_log("warn", f"Video Part {vidx} Telegram download warning (msg {vm['message_id']}): {v_exc}")
-                video_urls.append(f"tg://file_id/{vm['video_file_id']}")
+                fallback_ref = f"tg://file_id/{vm['video_file_id']}"
+                video_urls.append(fallback_ref)
+                media_url_by_msg_id[int(vm["message_id"])] = fallback_ref
                 v_dl = ""
                 v_bytes = b""
                 fpath = ""
@@ -462,9 +513,10 @@ async def _process_upload_blocks(
                         f"Video Part {vidx}",
                         vm["message_id"],
                     )
-                    video_urls.append(v_url)
                 else:
-                    video_urls.append(v_dl)
+                    v_url = v_dl
+                video_urls.append(v_url)
+                media_url_by_msg_id[int(vm["message_id"])] = v_url
 
             if not thumb_url and vm.get("video_thumb_file_id"):
                 try:
@@ -481,7 +533,16 @@ async def _process_upload_blocks(
                 except Exception:
                     pass
 
-        parts = video_urls if video_urls else photo_urls
+        # Include all video parts AND all extra photos in ascending message_id order
+        parts: list[str] = []
+        for m in fresh_items:
+            mid = int(m["message_id"])
+            if mid not in media_url_by_msg_id:
+                continue
+            if video_items and thumb_photo_msg_id is not None and mid == thumb_photo_msg_id:
+                continue
+            parts.append(media_url_by_msg_id[mid])
+        part_count = len(parts)
         if not parts:
             continue
 
@@ -525,7 +586,11 @@ async def _process_upload_blocks(
                     raise
             queued_count += 1
             active_urls.add(source_post_url)
-            if norm_title and norm_title != "telegram upload" and not norm_title.startswith("video part "):
+            if (
+                norm_title
+                and norm_title not in ("telegram upload", "dn - official", "dn official")
+                and not norm_title.startswith("video part ")
+            ):
                 active_titles.add(norm_title)
             for m in fresh_items:
                 if m.get("video_unique_id"):

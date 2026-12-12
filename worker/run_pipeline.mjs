@@ -221,7 +221,11 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
             urls.add(rawUrl.replace(/\/+$/, ''));
           }
           const t = String(r.title || '').trim().toLowerCase();
-          if (t && t !== 'official collection' && t !== 'telegram upload' && !t.startsWith('video part ')) {
+          if (
+            t &&
+            !['official collection', 'telegram upload', 'dn - official', 'dn official'].includes(t) &&
+            !t.startsWith('video part ')
+          ) {
             titles.add(t);
           }
           if (Array.isArray(r.video_parts) && r.video_parts.length > 0) {
@@ -428,7 +432,7 @@ async function uploadItem(item, settings) {
             title: `Part ${idx + 1}`,
             video_url: url,
             video_type: isDirectVideo(url) ? 'direct' : 'embed',
-            thumbnail_url: null,
+            thumbnail_url: isImageUrl(url) ? url : null,
             sort_order: idx,
           }))
         ),
