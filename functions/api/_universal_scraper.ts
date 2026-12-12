@@ -317,11 +317,12 @@ export function extractPostMedia(
     return null;
   }
 
+  const allParts = Array.from(new Set([...videos, ...contentImages]));
   return {
     source_post_url: postUrl,
     title,
     thumbnail_url,
-    video_parts: videos,
+    video_parts: allParts,
   };
 }
 

@@ -234,6 +234,32 @@ export function extractImagesFromFragment(html, baseUrl, excludeThumb = '') {
   return Array.from(found);
 }
 
+async function fetchWithTimeoutRetry(url, init = {}, attempts = 3, timeoutMs = 20000) {
+  let lastErr;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const signal = init.signal || (typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined);
+      return await fetch(url, { ...init, ...(signal ? { signal } : {}) });
+    } catch (err) {
+      lastErr = err;
+      if (i === attempts) throw err;
+      await new Promise((r) => setTimeout(r, 1000 * i));
+    }
+  }
+  throw lastErr;
+}
+
+export function normalizeUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    u.hash = '';
+    const pathname = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.origin.toLowerCase()}${pathname}${u.search}`;
+  } catch {
+    return String(rawUrl || '').trim().replace(/\/+$/, '');
+  }
+}
+
 export function extractPostMedia(
   postHtml,
   postUrl,
@@ -263,14 +289,21 @@ export function extractPostMedia(
   );
   const thumbnail_url = rawThumb && !isBadImage(rawThumb) ? rawThumb : contentImages[0] || '';
   if (videos.length === 0) return null;
-  return { source_post_url: postUrl, title, thumbnail_url, video_parts: videos };
+  const allParts = Array.from(new Set([...videos, ...contentImages]));
+  return { source_post_url: postUrl, title, thumbnail_url, video_parts: allParts };
 }
 
-export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 50) {
+export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts = 250) {
   const parsedSource = new URL(sourceUrl);
   const origin = parsedSource.origin;
+  const normalizedExisting = new Set();
+  for (const u of existingUrls || []) {
+    normalizedExisting.add(String(u).trim());
+    normalizedExisting.add(normalizeUrl(u));
+  }
+  const isSeen = (u) => normalizedExisting.has(String(u).trim()) || normalizedExisting.has(normalizeUrl(u));
 
-  const homeRes = await fetch(sourceUrl, { headers: BROWSER_HEADERS });
+  const homeRes = await fetchWithTimeoutRetry(sourceUrl, { headers: BROWSER_HEADERS });
   if (!homeRes.ok) throw new Error(`Website returned HTTP ${homeRes.status} for ${sourceUrl}`);
   const homeHtml = await homeRes.text();
   const isBlogspotHost = parsedSource.hostname.toLowerCase().includes('blogspot.');
@@ -278,32 +311,41 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
 
   if (isBlogspotHost || isBloggerMeta) {
     try {
-      const feedRes = await fetch(`${origin}/feeds/posts/default?alt=json&max-results=50`, {
-        headers: { ...BROWSER_HEADERS, Accept: 'application/json' },
-      });
-      if (feedRes.ok) {
+      const candidates = [];
+      let skipped = 0;
+      let totalScraped = 0;
+      const pageSize = 50;
+      for (let startIndex = 1; startIndex <= 501; startIndex += pageSize) {
+        const feedRes = await fetchWithTimeoutRetry(
+          `${origin}/feeds/posts/default?alt=json&max-results=${pageSize}&start-index=${startIndex}`,
+          { headers: { ...BROWSER_HEADERS, Accept: 'application/json' } }
+        );
+        if (!feedRes.ok) break;
         const raw = await feedRes.text();
-        if (!raw.trimStart().startsWith('<')) {
-          const json = JSON.parse(raw);
-          const entries = json.feed?.entry || [];
-          const candidates = [];
-          let skipped = 0;
-          for (const entry of entries) {
-            const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
-            if (!postUrl) continue;
-            if (existingUrls.has(postUrl)) { skipped++; continue; }
-            const bodyHtml = entry.content?.$t || entry.summary?.$t || '';
-            const videos = extractVideosFromFragment(bodyHtml, postUrl);
-            const thumb = extractImagesFromFragment(bodyHtml, postUrl)[0] || entry.media$thumbnail?.url || '';
-            const imgs = extractImagesFromFragment(bodyHtml, postUrl, thumb);
-            const title = decodeHtmlEntities(entry.title?.$t || 'Untitled Video');
-            const parts = [...videos, ...imgs];
-            if (thumb && parts.length > 0) {
-              candidates.push({ source_post_url: postUrl, title, thumbnail_url: thumb, video_parts: parts });
-            }
+        if (raw.trimStart().startsWith('<')) break;
+        const json = JSON.parse(raw);
+        const entries = json.feed?.entry || [];
+        if (entries.length === 0) break;
+        totalScraped += entries.length;
+        for (const entry of entries) {
+          const postUrl = entry.link?.find((l) => l.rel === 'alternate')?.href || '';
+          if (!postUrl) continue;
+          if (isSeen(postUrl)) { skipped++; continue; }
+          const bodyHtml = entry.content?.$t || entry.summary?.$t || '';
+          const videos = extractVideosFromFragment(bodyHtml, postUrl);
+          const imgs = extractImagesFromFragment(bodyHtml, postUrl);
+          const thumb = imgs[0] || entry.media$thumbnail?.url || '';
+          const title = cleanScrapedTitle(decodeHtmlEntities(entry.title?.$t || ''), postUrl);
+          const parts = Array.from(new Set([...videos, ...imgs]));
+          if (parts.length > 0 && (videos.length > 0 || thumb)) {
+            candidates.push({ source_post_url: postUrl, title, thumbnail_url: thumb, video_parts: parts });
+            if (candidates.length >= maxNewPosts) break;
           }
-          return { scraped: entries.length, skipped, candidates, strategy: 'blogger-json' };
         }
+        if (entries.length < pageSize || candidates.length >= maxNewPosts) break;
+      }
+      if (totalScraped > 0) {
+        return { scraped: totalScraped, skipped, candidates, strategy: 'blogger-json' };
       }
     } catch {
       // Fall through
@@ -315,7 +357,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
     let skipped = 0;
     const toVisit = [];
     for (const item of items) {
-      if (existingUrls.has(item.url)) { skipped++; continue; }
+      if (isSeen(item.url)) { skipped++; continue; }
       toVisit.push(item);
       if (toVisit.length >= maxNewPosts) break;
     }
@@ -334,7 +376,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
         }
       }
       try {
-        const pRes = await fetch(item.url, { headers: { ...BROWSER_HEADERS, Referer: origin } });
+        const pRes = await fetchWithTimeoutRetry(item.url, { headers: { ...BROWSER_HEADERS, Referer: origin } });
         if (!pRes.ok) continue;
         const pHtml = await pRes.text();
         const extracted = extractPostMedia(
@@ -353,26 +395,31 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
   };
 
   try {
-    const wpRes = await fetch(`${origin}/wp-json/wp/v2/posts?per_page=25&_embed`, {
-      headers: { ...BROWSER_HEADERS, Accept: 'application/json', Referer: origin },
-    });
-    if (wpRes.ok) {
+    const wpItems = [];
+    for (let wpPage = 1; wpPage <= 10; wpPage++) {
+      const wpRes = await fetchWithTimeoutRetry(
+        `${origin}/wp-json/wp/v2/posts?per_page=50&page=${wpPage}&_embed`,
+        { headers: { ...BROWSER_HEADERS, Accept: 'application/json', Referer: origin } }
+      );
+      if (!wpRes.ok) break;
       const raw = await wpRes.text();
-      if (!raw.trimStart().startsWith('<')) {
-        const posts = JSON.parse(raw);
-        if (Array.isArray(posts) && posts.length > 0) {
-          const items = posts
-            .filter((p) => Boolean(p.link))
-            .map((p) => ({
-              url: p.link,
-              title: p.title?.rendered,
-              thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
-              contentHtml: p.content?.rendered,
-              preferTitle: true,
-            }));
-          return await visitPostUrls(items, 'wordpress-api');
-        }
+      if (raw.trimStart().startsWith('<')) break;
+      const posts = JSON.parse(raw);
+      if (!Array.isArray(posts) || posts.length === 0) break;
+      for (const p of posts) {
+        if (!p.link) continue;
+        wpItems.push({
+          url: p.link,
+          title: p.title?.rendered,
+          thumb: p._embedded?.['wp:featuredmedia']?.[0]?.source_url,
+          contentHtml: p.content?.rendered,
+          preferTitle: true,
+        });
       }
+      if (posts.length < 50) break;
+    }
+    if (wpItems.length > 0) {
+      return await visitPostUrls(wpItems, 'wordpress-api');
     }
   } catch {
     // Fall through
@@ -384,7 +431,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
       `${origin}/feed/`;
     const rssUrl = resolveUrl(rssHref, origin);
     if (rssUrl) {
-      const rssRes = await fetch(rssUrl, { headers: BROWSER_HEADERS });
+      const rssRes = await fetchWithTimeoutRetry(rssUrl, { headers: BROWSER_HEADERS });
       if (rssRes.ok) {
         const xml = await rssRes.text();
         if (/<(?:rss|feed|channel)\b/i.test(xml)) {
@@ -403,24 +450,77 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
     // Fall through
   }
 
+  // Discover "All Videos" / listing pages + follow pagination up to 15 pages
   const discoveredUrls = new Map();
-  for (const m of homeHtml.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]{0,800}?)<\/a>/gi)) {
-    const href = m[1];
-    const inner = m[2];
-    const resolved = resolveUrl(href, sourceUrl);
-    if (!resolved) continue;
+  const visitedListings = new Set();
+  const listingQueue = [sourceUrl];
+
+  const extractListingLinksAndPosts = (html, baseUrl) => {
+    const nextPages = [];
+    const relNext = html.match(/<link[^>]+rel=["']next["'][^>]+href=["']([^"']+)["']/i)?.[1];
+    if (relNext) {
+      const rNext = resolveUrl(relNext, baseUrl);
+      if (rNext && rNext.startsWith(origin)) nextPages.push(rNext);
+    }
+
+    for (const m of html.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]{0,800}?)<\/a>/gi)) {
+      const href = m[1];
+      const inner = m[2];
+      const resolved = resolveUrl(href, baseUrl);
+      if (!resolved) continue;
+      try {
+        const u = new URL(resolved);
+        if (u.origin !== origin || u.pathname === '/' || u.pathname === '') continue;
+        const innerText = inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+        // Detect All Videos / Pagination listing links
+        if (
+          /^(?:all\s*videos?|videos?|latest\s*videos?|next|older|»|›|page\s*\d+)$/i.test(innerText) ||
+          /\/(?:all-videos|videos|latest-videos)(?:\/page\/\d+)?\/?$/i.test(u.pathname) ||
+          /[?&](?:page|paged)=\d+/i.test(u.search) ||
+          /\/page\/\d+\/?$/i.test(u.pathname)
+        ) {
+          if (!visitedListings.has(resolved) && !listingQueue.includes(resolved)) {
+            nextPages.push(resolved);
+          }
+          if (/\/(?:all-videos|videos|page)\b|[?&](?:page|paged)=/i.test(resolved)) continue;
+        }
+
+        if (u.search.includes('actors=') || u.search.includes('tag=')) continue;
+        if (/\/(?:category|categories|tag|tags|page|wp-login|admin|contact|privacy|terms|dmca|top-rated|most-popular|latest-updates|rss)\b/i.test(u.pathname)) continue;
+        const hasImgOrVid = /<(?:img|video|source)\b/i.test(inner);
+        const looksLikeVideoSlug = /\/(?:video|watch|post|mms|clip|v)\b|[a-z0-9]+-[a-z0-9-]+/i.test(u.pathname);
+        if (!hasImgOrVid && !looksLikeVideoSlug) continue;
+        const cardThumb = extractImagesFromFragment(inner, baseUrl)[0];
+        if (!discoveredUrls.has(resolved)) discoveredUrls.set(resolved, { url: resolved, thumb: cardThumb });
+      } catch {
+        // Ignore
+      }
+    }
+    return nextPages;
+  };
+
+  while (listingQueue.length > 0 && visitedListings.size < 15) {
+    const listUrl = listingQueue.shift();
+    if (!listUrl || visitedListings.has(listUrl)) continue;
+    visitedListings.add(listUrl);
     try {
-      const u = new URL(resolved);
-      if (u.origin !== origin || u.pathname === '/' || u.pathname === '') continue;
-      if (u.search.includes('actors=') || u.search.includes('tag=')) continue;
-      if (/\/(?:category|categories|tag|tags|page|wp-login|admin|contact|privacy|terms|dmca|top-rated|most-popular|latest-updates|rss)\b/i.test(u.pathname)) continue;
-      const hasImgOrVid = /<(?:img|video|source)\b/i.test(inner);
-      const looksLikeVideoSlug = /\/(?:video|watch|post|mms|clip|v)\b|[a-z0-9]+-[a-z0-9-]+/i.test(u.pathname);
-      if (!hasImgOrVid && !looksLikeVideoSlug) continue;
-      const cardThumb = extractImagesFromFragment(inner, sourceUrl)[0];
-      if (!discoveredUrls.has(resolved)) discoveredUrls.set(resolved, { url: resolved, thumb: cardThumb });
+      const html =
+        listUrl === sourceUrl
+          ? homeHtml
+          : await (async () => {
+              const r = await fetchWithTimeoutRetry(listUrl, { headers: { ...BROWSER_HEADERS, Referer: origin } });
+              return r.ok ? await r.text() : '';
+            })();
+      if (!html) continue;
+      const morePages = extractListingLinksAndPosts(html, listUrl);
+      for (const np of morePages) {
+        if (!visitedListings.has(np) && !listingQueue.includes(np) && listingQueue.length + visitedListings.size < 20) {
+          listingQueue.push(np);
+        }
+      }
     } catch {
-      // Ignore
+      // Skip unreachable listing page
     }
   }
 
@@ -430,7 +530,7 @@ export async function scrapeUniversalSource(sourceUrl, existingUrls, maxNewPosts
 
   const single = extractPostMedia(homeHtml, sourceUrl);
   if (single) {
-    if (existingUrls.has(single.source_post_url)) {
+    if (isSeen(single.source_post_url)) {
       return { scraped: 1, skipped: 1, candidates: [], strategy: 'single-page' };
     }
     return { scraped: 1, skipped: 0, candidates: [single], strategy: 'single-page' };

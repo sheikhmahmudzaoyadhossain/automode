@@ -303,7 +303,7 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
       : { urls: new Set(), titles: new Set(), fingerprints: new Set() };
     const existingUrls = queueIndex.urls;
 
-    const result = await scrapeUniversalSource(source.url, existingUrls, 15);
+    const result = await scrapeUniversalSource(source.url, existingUrls, 250);
     let skipped = result.skipped;
     const toInsert = [];
 
@@ -711,7 +711,11 @@ async function main() {
     if (settings.auto_scrape) {
       const sources = await sbFetch('automation_sources?auto_scan=eq.true&order=created_at.asc');
       for (const src of sources) {
-        await scrapeSource(src, settings.skip_duplicates, triggerLabel, settings);
+        try {
+          await scrapeSource(src, settings.skip_duplicates, triggerLabel, settings);
+        } catch (srcErr) {
+          await addLog('SCRAPER', 'warn', `[${src.name}] Source scan warning: ${srcErr?.message || srcErr}`);
+        }
       }
     }
   }
@@ -719,7 +723,11 @@ async function main() {
   if (autoUploadEnabled) {
     const pendingUploads = await sbFetch('automation_queue?upload_status=eq.pending&order=created_at.asc');
     for (const item of pendingUploads) {
-      await uploadItem(item, settings);
+      try {
+        await uploadItem(item, settings);
+      } catch (upErr) {
+        await addLog('UPLOADER', 'warn', `Upload warning for "${item.title}": ${upErr?.message || upErr}`);
+      }
     }
   }
 
@@ -728,10 +736,14 @@ async function main() {
       'automation_queue?upload_status=eq.uploaded&link_status=eq.pending&order=created_at.asc'
     );
     for (const item of pendingLinks) {
-      await sbFetch(`automation_queue?id=eq.${item.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ link_status: 'ready', updated_at: new Date().toISOString() }),
-      });
+      try {
+        await sbFetch(`automation_queue?id=eq.${item.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ link_status: 'ready', updated_at: new Date().toISOString() }),
+        });
+      } catch (lnkErr) {
+        await addLog('UPLOADER', 'warn', `Link ready warning for "${item.title}": ${lnkErr?.message || lnkErr}`);
+      }
     }
   }
 
