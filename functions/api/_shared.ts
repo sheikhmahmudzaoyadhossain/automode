@@ -435,7 +435,58 @@ export async function uploadQueueItem(
   const destSiteBase = (settings.dest_site_url || siteBaseUrl).trim().replace(/\/+$/, '');
 
   try {
+    // Re-check fresh queue state to prevent concurrent worker double-uploads
+    const [fresh] = await sbFetch<AutomationQueueItem[]>(
+      env,
+      `automation_queue?id=eq.${item.id}&select=id,upload_status,destination_video_id,destination_url&limit=1`
+    );
+    if (fresh && fresh.upload_status === 'uploaded' && fresh.destination_video_id) {
+      return fresh;
+    }
+
     const cleanTitle = cleanScrapedTitle(item.title, item.source_post_url);
+    const finalTitle = cleanTitle || 'Official Collection';
+
+    // Check destination website videos table for an existing matching title + thumbnail
+    let existingDestId: string | null = null;
+    try {
+      const existingMatches = await destSbFetch<Array<{ id: string; thumbnail_url?: string }>>(
+        settings,
+        `videos?title=eq.${encodeURIComponent(finalTitle)}&select=id,thumbnail_url&limit=5`
+      );
+      const exactMatch = (existingMatches || []).find(
+        (v) =>
+          (v.thumbnail_url || '').trim() === (item.thumbnail_url || '').trim() ||
+          !item.thumbnail_url
+      );
+      if (exactMatch?.id) {
+        existingDestId = exactMatch.id;
+      }
+    } catch {
+      // Proceed if lookup fails
+    }
+
+    if (existingDestId) {
+      const destinationUrl = `${destSiteBase}/v/${existingDestId}`;
+      const nextLinkStatus = settings.auto_link ? 'ready' : 'pending';
+      const [updated] = await sbFetch<AutomationQueueItem[]>(
+        env,
+        `automation_queue?id=eq.${item.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            destination_video_id: existingDestId,
+            destination_url: destinationUrl,
+            upload_status: 'uploaded',
+            link_status: nextLinkStatus,
+            error_message: null,
+            updated_at: new Date().toISOString(),
+          }),
+        }
+      );
+      return updated;
+    }
+
     const baseSlug = slugify(cleanTitle) || 'video';
     const slug = `${baseSlug}-${Math.random().toString(36).substring(2, 7)}`;
 
@@ -570,20 +621,34 @@ export async function postQueueItemToTelegram(
     throw new Error('Cannot post to Telegram before video is uploaded (missing destination_url).');
   }
 
-  const thumbUrl = item.thumbnail_url.startsWith('http://')
-    ? `https://${item.thumbnail_url.slice('http://'.length)}`
-    : item.thumbnail_url;
+  // Re-check fresh queue state to prevent double-posting to Telegram
+  const [freshTg] = await sbFetch<AutomationQueueItem[]>(
+    env,
+    `automation_queue?id=eq.${item.id}&select=id,telegram_status,telegram_message_id,destination_url&limit=1`
+  );
+  if (freshTg && (freshTg.telegram_status === 'posted' || freshTg.telegram_message_id)) {
+    return freshTg;
+  }
+
+  const rawThumb = (item.thumbnail_url || '').trim();
+  const thumbUrl = rawThumb.startsWith('http://')
+    ? `https://${rawThumb.slice('http://'.length)}`
+    : rawThumb;
 
   const payload = {
     chat_id: chatId,
     parse_mode: 'HTML',
     text: `<blockquote><tg-spoiler>${escapeHtml(item.destination_url)}</tg-spoiler></blockquote>`,
-    link_preview_options: {
-      is_disabled: false,
-      url: thumbUrl,
-      prefer_large_media: true,
-      show_above_text: false,
-    },
+    ...(thumbUrl.startsWith('https://')
+      ? {
+          link_preview_options: {
+            is_disabled: false,
+            url: thumbUrl,
+            prefer_large_media: true,
+            show_above_text: false,
+          },
+        }
+      : {}),
   };
 
   try {

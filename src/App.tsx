@@ -200,9 +200,11 @@ export function App() {
     return () => clearInterval(timer);
   }, [session, refreshAll]);
 
-  // Auto-Uploader watcher: whenever auto_upload is ON and QUEUED (pending) items exist, upload them automatically
+  // Auto-Uploader watcher: only trigger from browser if VPS daemon is offline (no recent heartbeat)
   useEffect(() => {
     if (!session || !settings?.auto_upload || running) return;
+    const hbMs = settings.worker_heartbeat_at ? new Date(settings.worker_heartbeat_at).getTime() : 0;
+    if (hbMs && !Number.isNaN(hbMs) && Date.now() - hbMs < 90_000) return;
     const hasQueued = queue.some((q) => q.upload_status === 'pending');
     if (!hasQueued) return;
     const now = Date.now();

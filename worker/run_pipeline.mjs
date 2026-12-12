@@ -304,7 +304,53 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
 async function uploadItem(item, settings) {
   const destSiteBase = (settings.dest_site_url || SITE_BASE_URL).trim().replace(/\/+$/, '');
   try {
+    // Re-check fresh queue state to prevent concurrent worker double-uploads
+    const [fresh] = await sbFetch(
+      `automation_queue?id=eq.${item.id}&select=upload_status,destination_video_id,destination_url&limit=1`
+    );
+    if (fresh && fresh.upload_status === 'uploaded' && fresh.destination_video_id) {
+      return;
+    }
+
     const cleanTitle = cleanScrapedTitle(item.title, item.source_post_url);
+    const finalTitle = cleanTitle || 'Official Collection';
+
+    // Check destination website videos table for an existing matching title + thumbnail
+    let existingDestId = null;
+    try {
+      const existingMatches = await destSbFetch(
+        settings,
+        `videos?title=eq.${encodeURIComponent(finalTitle)}&select=id,thumbnail_url&limit=5`
+      );
+      const exactMatch = (existingMatches || []).find(
+        (v) =>
+          (v.thumbnail_url || '').trim() === (item.thumbnail_url || '').trim() ||
+          !item.thumbnail_url
+      );
+      if (exactMatch?.id) {
+        existingDestId = exactMatch.id;
+      }
+    } catch {
+      // Proceed if lookup fails
+    }
+
+    if (existingDestId) {
+      const destinationUrl = `${destSiteBase}/v/${existingDestId}`;
+      await sbFetch(`automation_queue?id=eq.${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          destination_video_id: existingDestId,
+          destination_url: destinationUrl,
+          upload_status: 'uploaded',
+          link_status: settings.auto_link ? 'ready' : 'pending',
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      await addLog('UPLOADER', 'info', `Linked existing website video for "${item.title}" -> ${destinationUrl}`);
+      return;
+    }
+
     const slug = `${slugify(cleanTitle) || 'video'}-${Math.random().toString(36).substring(2, 7)}`;
 
     const isTelegramInbox =
@@ -401,6 +447,13 @@ async function uploadItem(item, settings) {
 }
 
 async function postToTelegram(item, settings) {
+  const [fresh] = await sbFetch(
+    `automation_queue?id=eq.${item.id}&select=telegram_status,telegram_message_id,destination_url&limit=1`
+  );
+  if (fresh && (fresh.telegram_status === 'posted' || fresh.telegram_message_id)) {
+    return;
+  }
+
   const botToken = (settings.telegram_bot_token || process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (settings.telegram_chat_id || process.env.TELEGRAM_CHAT_ID || '@dekhbinaki').trim();
   if (!botToken) {
