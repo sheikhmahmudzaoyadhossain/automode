@@ -601,19 +601,6 @@ export async function uploadQueueItem(
       }
     );
 
-    try {
-      await sbFetch(env, 'scraped_history?on_conflict=source_post_url', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify({ source_post_url: item.source_post_url }),
-      });
-    } catch (histErr) {
-      const histMsg = histErr instanceof Error ? histErr.message : String(histErr);
-      if (!histMsg.includes('409') && !histMsg.includes('23505')) {
-        await addLog(env, 'UPLOADER', 'warn', `Non-fatal scraped_history warning for "${item.title}": ${histMsg}`);
-      }
-    }
-
     await addLog(
       env,
       'UPLOADER',

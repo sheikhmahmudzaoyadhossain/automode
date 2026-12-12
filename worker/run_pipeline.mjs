@@ -512,18 +512,6 @@ async function uploadItem(item, settings) {
         updated_at: new Date().toISOString(),
       }),
     });
-    try {
-      await sbFetch('scraped_history?on_conflict=source_post_url', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify({ source_post_url: item.source_post_url }),
-      });
-    } catch (histErr) {
-      const histMsg = histErr?.message || String(histErr);
-      if (!histMsg.includes('409') && !histMsg.includes('23505')) {
-        await addLog('UPLOADER', 'warn', `Non-fatal scraped_history warning for "${item.title}": ${histMsg}`);
-      }
-    }
     await addLog('UPLOADER', 'success', `Uploaded "${item.title}" (${parts.length} parts) -> ${destinationUrl}`);
   } catch (err) {
     await sbFetch(`automation_queue?id=eq.${item.id}`, {
