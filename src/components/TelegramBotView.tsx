@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Plus, Save, Send, X } from 'lucide-react';
 import type { AutomationQueueItem, AutomationSettings } from '../types/automation';
 import { StageToggle } from './StageToggle';
@@ -84,6 +84,21 @@ export function TelegramBotView({
   );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+
+  // Sync form state when settings first load or refresh from Supabase
+  useEffect(() => {
+    if (!settings) return;
+    setBotToken(settings.telegram_bot_token ?? '');
+    setChatId(settings.telegram_chat_id ?? '@dekhbinaki');
+    setDelaySeconds(String(settings.telegram_delay_seconds ?? 3.5));
+    setWelcomeEnabled(settings.tg_welcome_enabled ?? true);
+    setWelcomeMessage(settings.tg_welcome_message || DEFAULT_WELCOME_TEMPLATE);
+    setWelcomeDeleteSeconds(String(settings.tg_welcome_delete_seconds ?? 10));
+    setBackupEnabled(settings.tg_backup_enabled ?? false);
+    setBackupGroupUrl(settings.tg_backup_group_url ?? '');
+    setBackupMessage(settings.tg_backup_message || DEFAULT_BACKUP_TEMPLATE);
+    setBackupIntervalHours(String(settings.tg_backup_interval_hours ?? 24));
+  }, [settings?.updated_at]);
 
   const waitingApproval = queue.filter(
     (q) => q.upload_status === 'uploaded' && q.link_status === 'ready' && q.telegram_status !== 'posted'
