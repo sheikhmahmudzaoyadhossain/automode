@@ -187,9 +187,8 @@ def _save_offset(offset: int) -> None:
 def _load_state() -> dict:
     default_state = {
         "buffer": [],
-        "processed_msg_ids": [],
-        "processed_file_ids": [],
-        "processed_block_hashes": [],
+        "file_to_queue_url": {},
+        "block_to_queue_url": {},
     }
     if not STATE_FILE.exists():
         return default_state
@@ -199,22 +198,49 @@ def _load_state() -> dict:
             return default_state
         return {
             "buffer": list(data.get("buffer") or []),
-            "processed_msg_ids": list(data.get("processed_msg_ids") or []),
-            "processed_file_ids": list(data.get("processed_file_ids") or []),
-            "processed_block_hashes": list(data.get("processed_block_hashes") or []),
+            "file_to_queue_url": dict(data.get("file_to_queue_url") or {}),
+            "block_to_queue_url": dict(data.get("block_to_queue_url") or {}),
         }
     except Exception:
         return default_state
 
 
 def _save_state(state: dict) -> None:
+    file_map = dict(state.get("file_to_queue_url") or {})
+    block_map = dict(state.get("block_to_queue_url") or {})
+    if len(file_map) > 2000:
+        file_map = dict(list(file_map.items())[-2000:])
+    if len(block_map) > 2000:
+        block_map = dict(list(block_map.items())[-2000:])
     trimmed = {
         "buffer": state.get("buffer", []),
-        "processed_msg_ids": list(state.get("processed_msg_ids", []))[-2000:],
-        "processed_file_ids": list(state.get("processed_file_ids", []))[-2000:],
-        "processed_block_hashes": list(state.get("processed_block_hashes", []))[-2000:],
+        "file_to_queue_url": file_map,
+        "block_to_queue_url": block_map,
     }
     STATE_FILE.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _fetch_active_queue_index() -> tuple[set[str], set[str]]:
+    """Fetch current automation_queue rows as the sole source of truth for duplicate checks."""
+    active_urls: set[str] = set()
+    active_titles: set[str] = set()
+    offset = 0
+    limit = 1000
+    while True:
+        rows = sb_fetch(
+            f"automation_queue?select=source_post_url,title&limit={limit}&offset={offset}"
+        ) or []
+        for r in rows:
+            u = (r.get("source_post_url") or "").strip()
+            if u:
+                active_urls.add(u)
+            t = (r.get("title") or "").strip().lower()
+            if t and t != "telegram upload" and not t.startswith("video part "):
+                active_titles.add(t)
+        if len(rows) < limit:
+            break
+        offset += limit
+    return active_urls, active_titles
 
 
 def _parse_allowed_admins(settings: dict) -> set[str]:
@@ -305,23 +331,24 @@ async def _process_upload_blocks(
         return 0
 
     blocks = _split_into_blocks(to_process)
-    processed_msgs = set(int(x) for x in state["processed_msg_ids"])
-    processed_files = set(str(x) for x in state["processed_file_ids"])
-    processed_hashes = set(str(x) for x in state["processed_block_hashes"])
+    file_to_url = dict(state.get("file_to_queue_url") or {})
+    block_to_url = dict(state.get("block_to_queue_url") or {})
+    active_urls, active_titles = _fetch_active_queue_index()
 
     use_r2 = bool(settings.get("r2_enabled") and settings.get("r2_endpoint"))
     queued_count = 0
     skipped_dups = 0
 
     for block in blocks:
-        # Filter out any message or media file already processed in a previous /upload
+        # Skip ONLY media files whose linked automation_queue row still exists in automation_queue
         fresh_items: list[dict] = []
         block_has_dup = False
         for m in block:
-            mid = int(m["message_id"])
             vuid = m.get("video_unique_id") or ""
             puid = m.get("photo_unique_id") or ""
-            if mid in processed_msgs or (vuid and vuid in processed_files) or (puid and puid in processed_files):
+            v_linked = file_to_url.get(vuid, "") if vuid else ""
+            p_linked = file_to_url.get(puid, "") if puid else ""
+            if (v_linked and v_linked in active_urls) or (p_linked and p_linked in active_urls):
                 block_has_dup = True
                 continue
             fresh_items.append(m)
@@ -366,23 +393,22 @@ async def _process_upload_blocks(
             json.dumps({"files": file_uids, "title": title}, sort_keys=True).encode("utf-8")
         ).hexdigest()[:24]
 
-        if block_sig in processed_hashes:
+        if block_to_url.get(block_sig, "") in active_urls:
+            skipped_dups += 1
+            continue
+
+        norm_title = title.strip().lower()
+        if norm_title in active_titles:
             skipped_dups += 1
             continue
 
         first_msg_id = fresh_items[0]["message_id"]
         source_post_url = f"https://t.me/inbox/{first_msg_id}"
 
-        # Also check automation_queue for source_post_url duplicate
-        try:
-            existing_q = sb_fetch(
-                f"automation_queue?source_post_url=eq.{urllib.parse.quote(source_post_url, safe='')}&select=id&limit=1"
-            ) or []
-            if existing_q:
-                skipped_dups += 1
-                continue
-        except Exception:
-            pass
+        # Skip if source_post_url currently exists in automation_queue
+        if source_post_url in active_urls:
+            skipped_dups += 1
+            continue
 
         thumb_url = ""
         r2_key = None
@@ -498,13 +524,15 @@ async def _process_upload_blocks(
                 else:
                     raise
             queued_count += 1
+            active_urls.add(source_post_url)
+            if norm_title and norm_title != "telegram upload" and not norm_title.startswith("video part "):
+                active_titles.add(norm_title)
             for m in fresh_items:
-                processed_msgs.add(int(m["message_id"]))
                 if m.get("video_unique_id"):
-                    processed_files.add(m["video_unique_id"])
+                    file_to_url[m["video_unique_id"]] = source_post_url
                 if m.get("photo_unique_id"):
-                    processed_files.add(m["photo_unique_id"])
-            processed_hashes.add(block_sig)
+                    file_to_url[m["photo_unique_id"]] = source_post_url
+            block_to_url[block_sig] = source_post_url
             _tg_log(
                 "success",
                 f"Telegram Inbox (@{admin_sender}): queued '{title[:70]}' ({len(parts)}/{part_count} part(s), Part 1..Part {len(parts)}).",
@@ -512,11 +540,10 @@ async def _process_upload_blocks(
         except Exception as ins_exc:
             _tg_log("error", f"Telegram Inbox insert failed for '{title[:50]}': {ins_exc}")
 
-    # Remove processed items from buffer and persist deduplication state
+    # Remove processed items from buffer and persist active queue link state
     state["buffer"] = remaining
-    state["processed_msg_ids"] = sorted(processed_msgs)
-    state["processed_file_ids"] = sorted(processed_files)
-    state["processed_block_hashes"] = list(processed_hashes)
+    state["file_to_queue_url"] = file_to_url
+    state["block_to_queue_url"] = block_to_url
     _save_state(state)
 
     summary = f"Queued {queued_count} new video block(s) into AutoMode Video Queue."
@@ -557,8 +584,6 @@ async def poll_telegram_inbox() -> int:
 
     state = _load_state()
     buffered_ids = {int(m["message_id"]) for m in state["buffer"]}
-    processed_ids = {int(x) for x in state["processed_msg_ids"]}
-    processed_files = set(str(x) for x in state["processed_file_ids"])
 
     commands_to_run: list[tuple[str, int, int | str | None, str]] = []
 
@@ -608,11 +633,7 @@ async def poll_telegram_inbox() -> int:
             continue
 
         mid = int(norm["message_id"])
-        vuid = norm.get("video_unique_id") or ""
-        puid = norm.get("photo_unique_id") or ""
-        if mid in buffered_ids or mid in processed_ids:
-            continue
-        if (vuid and vuid in processed_files) or (puid and puid in processed_files):
+        if mid in buffered_ids:
             continue
 
         state["buffer"].append(norm)

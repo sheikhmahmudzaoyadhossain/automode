@@ -204,30 +204,57 @@ async function scrapeSource(source, skipDuplicates, triggerType = 'Auto (30-min)
   }
 
   try {
-    const fetchAllUrls = async (table) => {
-      const urls = [];
+    const fetchActiveQueueIndex = async () => {
+      const urls = new Set();
+      const titles = new Set();
+      const fingerprints = new Set();
       const pageSize = 1000;
       for (let offset = 0; ; offset += pageSize) {
-        const rows = await sbFetch(`${table}?select=source_post_url&limit=${pageSize}&offset=${offset}`);
+        const rows = await sbFetch(
+          `automation_queue?select=source_post_url,title,video_parts&limit=${pageSize}&offset=${offset}`
+        );
         if (!rows || rows.length === 0) break;
         for (const r of rows) {
-          if (r.source_post_url) urls.push(r.source_post_url);
+          if (r.source_post_url) {
+            const rawUrl = String(r.source_post_url).trim();
+            urls.add(rawUrl);
+            urls.add(rawUrl.replace(/\/+$/, ''));
+          }
+          const t = String(r.title || '').trim().toLowerCase();
+          if (t && t !== 'official collection' && t !== 'telegram upload' && !t.startsWith('video part ')) {
+            titles.add(t);
+          }
+          if (Array.isArray(r.video_parts) && r.video_parts.length > 0) {
+            fingerprints.add(r.video_parts.map((p) => String(p).trim()).join('|'));
+          }
         }
         if (rows.length < pageSize) break;
       }
-      return urls;
+      return { urls, titles, fingerprints };
     };
 
-    const queueUrls = skipDuplicates
-      ? await fetchAllUrls('automation_queue')
-      : [];
-    const existingUrls = new Set(queueUrls);
+    const queueIndex = skipDuplicates
+      ? await fetchActiveQueueIndex()
+      : { urls: new Set(), titles: new Set(), fingerprints: new Set() };
+    const existingUrls = queueIndex.urls;
 
     const result = await scrapeUniversalSource(source.url, existingUrls, 15);
-    const skipped = result.skipped;
+    let skipped = result.skipped;
     const toInsert = [];
 
     for (const item of result.candidates) {
+      const cleanedTitle = cleanScrapedTitle(item.title, item.source_post_url, source.name);
+      const normTitle = String(cleanedTitle || '').trim().toLowerCase();
+      const fp = Array.isArray(item.video_parts)
+        ? item.video_parts.map((p) => String(p).trim()).join('|')
+        : '';
+      if (
+        skipDuplicates &&
+        ((normTitle && queueIndex.titles.has(normTitle)) || (fp && queueIndex.fingerprints.has(fp)))
+      ) {
+        skipped++;
+        continue;
+      }
       let finalThumb = item.thumbnail_url;
       let r2Key = null;
       if (settings?.r2_enabled && isR2Configured(settings)) {
