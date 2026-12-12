@@ -4,7 +4,23 @@
  */
 import { AwsClient } from 'aws4fetch';
 import { webcrypto } from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 import { cleanScrapedTitle, isImageUrl, scrapeUniversalSource } from './universal_scraper.mjs';
+
+// Prefer IPv4 on VPS environments where IPv6 routes time out (prevents AggregateError [ETIMEDOUT])
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // Ignore on older runtimes
+}
+try {
+  if (typeof net.setDefaultAutoSelectFamily === 'function') {
+    net.setDefaultAutoSelectFamily(false);
+  }
+} catch {
+  // Ignore
+}
 
 const subtleCrypto = globalThis.crypto?.subtle || webcrypto.subtle;
 
@@ -72,8 +88,53 @@ if (!SUPABASE_URL || !SERVICE_KEY) {
   process.exit(1);
 }
 
+function isTransientNetworkError(err) {
+  if (!err) return false;
+  const code = err.code || err.cause?.code || '';
+  if (
+    ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'ENETUNREACH', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(
+      String(code)
+    )
+  ) {
+    return true;
+  }
+  if (err.name === 'AggregateError' || err.name === 'AbortError' || err.name === 'TimeoutError') {
+    return true;
+  }
+  if (Array.isArray(err.errors) && err.errors.some((sub) => isTransientNetworkError(sub))) {
+    return true;
+  }
+  const msg = String(err.message || err).toLowerCase();
+  return (
+    msg.includes('etimedout') ||
+    msg.includes('econnreset') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    msg.includes('timeout')
+  );
+}
+
+async function fetchWithRetry(url, init = {}, { attempts = 4, timeoutMs = 25000 } = {}) {
+  let lastErr;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const signal = init.signal || (typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined);
+      return await fetch(url, { ...init, ...(signal ? { signal } : {}) });
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientNetworkError(err) || i === attempts) {
+        throw err;
+      }
+      const delayMs = 1500 * Math.pow(2, i - 1);
+      console.warn(`[NET] Transient fetch error (${err.code || err.name || err.message}), retrying ${i}/${attempts - 1} in ${delayMs}ms...`);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 async function sbFetch(path, init = {}) {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+  const res = await fetchWithRetry(`${SUPABASE_URL}/rest/v1/${path}`, {
     ...init,
     headers: {
       apikey: SERVICE_KEY,
@@ -96,7 +157,7 @@ async function destSbFetch(settings, path, init = {}) {
   if (!destUrl || !destKey) {
     throw new Error('Destination Supabase URL or Service Role Key is not configured in automation_settings.');
   }
-  const res = await fetch(`${destUrl}/rest/v1/${path}`, {
+  const res = await fetchWithRetry(`${destUrl}/rest/v1/${path}`, {
     ...init,
     headers: {
       apikey: destKey,
@@ -549,44 +610,62 @@ async function postToTelegram(item, settings) {
       : {}),
   };
 
-  while (true) {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      const msgId = String(data.result?.message_id ?? '');
+  try {
+    while (true) {
+      const res = await fetchWithRetry(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const msgId = String(data.result?.message_id ?? '');
+        await sbFetch(`automation_queue?id=eq.${item.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            telegram_status: 'posted',
+            telegram_message_id: msgId,
+            error_message: null,
+            updated_at: new Date().toISOString(),
+          }),
+        });
+        await addLog('TELEGRAM', 'success', `Posted to ${chatId} (msg_id=${msgId}): ${item.destination_url}`);
+        return;
+      }
+      if (res.status === 429 && data.parameters?.retry_after) {
+        const waitSec = data.parameters.retry_after + 1;
+        await addLog('TELEGRAM', 'warn', `Rate limited (429), sleeping ${waitSec}s...`);
+        await new Promise((r) => setTimeout(r, waitSec * 1000));
+        continue;
+      }
       await sbFetch(`automation_queue?id=eq.${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          telegram_status: 'posted',
-          telegram_message_id: msgId,
-          error_message: null,
+          telegram_status: 'failed',
+          telegram_message_id: null,
+          error_message: data.description || `HTTP ${res.status}`,
           updated_at: new Date().toISOString(),
         }),
       });
-      await addLog('TELEGRAM', 'success', `Posted to ${chatId} (msg_id=${msgId}): ${item.destination_url}`);
+      await addLog('TELEGRAM', 'error', `Telegram failed: ${data.description || res.status}`);
       return;
     }
-    if (res.status === 429 && data.parameters?.retry_after) {
-      const waitSec = data.parameters.retry_after + 1;
-      await addLog('TELEGRAM', 'warn', `Rate limited (429), sleeping ${waitSec}s...`);
-      await new Promise((r) => setTimeout(r, waitSec * 1000));
-      continue;
+  } catch (err) {
+    const errMsg = err?.message || String(err);
+    // Release claim so transient network timeouts can be retried cleanly on the next cycle
+    try {
+      await sbFetch(`automation_queue?id=eq.${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          telegram_message_id: null,
+          error_message: errMsg,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    } catch {
+      // Ignore cleanup failure
     }
-    await sbFetch(`automation_queue?id=eq.${item.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        telegram_status: 'failed',
-        telegram_message_id: null,
-        error_message: data.description || `HTTP ${res.status}`,
-        updated_at: new Date().toISOString(),
-      }),
-    });
-    await addLog('TELEGRAM', 'error', `Telegram failed: ${data.description || res.status}`);
-    return;
+    await addLog('TELEGRAM', 'warn', `Telegram network/timeout error for "${item.title}" (will retry): ${errMsg}`);
   }
 }
 
@@ -662,7 +741,15 @@ async function main() {
     );
     const delayMs = Math.max(Number(settings.telegram_delay_seconds) || 3.5, 1) * 1000;
     for (let i = 0; i < pendingTg.length; i++) {
-      await postToTelegram(pendingTg[i], settings);
+      try {
+        await postToTelegram(pendingTg[i], settings);
+      } catch (tgItemErr) {
+        await addLog(
+          'TELEGRAM',
+          'warn',
+          `Skipped/deferred Telegram item "${pendingTg[i]?.title || pendingTg[i]?.id}": ${tgItemErr?.message || tgItemErr}`
+        );
+      }
       if (i < pendingTg.length - 1) {
         await new Promise((r) => setTimeout(r, delayMs));
       }
