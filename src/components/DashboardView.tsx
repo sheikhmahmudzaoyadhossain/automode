@@ -96,6 +96,33 @@ function getHostLabel(urlStr: string | undefined): string {
   }
 }
 
+function getSourceHost(urlStr?: string | null): string {
+  if (!urlStr) return '';
+  try {
+    return new URL(urlStr).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isTelegramQueueItem(item: AutomationQueueItem): boolean {
+  const cat = (item.category || '').trim().toLowerCase();
+  const url = (item.source_post_url || '').trim().toLowerCase();
+  return cat === 'telegram' || url.startsWith('https://t.me/inbox/') || url.includes('t.me/');
+}
+
+function isDefaultTitleItem(item: AutomationQueueItem): boolean {
+  const t = (item.title || '').trim().toLowerCase();
+  return t === 'dn official' || t === 'dn - official' || t === 'untitled' || t === '';
+}
+
+function matchesSourceWebsite(item: AutomationQueueItem, source: AutomationSource): boolean {
+  if (item.source_id && item.source_id === source.id) return true;
+  const itemHost = getSourceHost(item.source_post_url);
+  const srcHost = getSourceHost(source.url);
+  return Boolean(itemHost && srcHost && itemHost === srcHost);
+}
+
 export function DashboardView({
   mode,
   sources,
@@ -119,6 +146,7 @@ export function DashboardView({
   const [adding, setAdding] = useState(false);
   const [pageSize, setPageSize] = useState<'10' | '20' | '50' | '100' | 'all'>('20');
   const [currentPage, setCurrentPage] = useState(1);
+  const [queueFilter, setQueueFilter] = useState<string>('all');
   const [editingItem, setEditingItem] = useState<AutomationQueueItem | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editThumbUrl, setEditThumbUrl] = useState('');
@@ -127,8 +155,70 @@ export function DashboardView({
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState('');
 
-  const numericPageSize = pageSize === 'all' ? Math.max(queue.length, 1) : Number(pageSize);
-  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(queue.length / numericPageSize));
+  const extraHosts = useMemo(() => {
+    const knownHosts = new Set(sources.map((s) => getSourceHost(s.url)).filter(Boolean));
+    const extras = new Set<string>();
+    for (const item of queue) {
+      if (isTelegramQueueItem(item)) continue;
+      if (item.source_id && sources.some((s) => s.id === item.source_id)) continue;
+      const h = getSourceHost(item.source_post_url);
+      if (h && !knownHosts.has(h)) extras.add(h);
+    }
+    return Array.from(extras).sort();
+  }, [queue, sources]);
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      all: queue.length,
+      telegram_bot: 0,
+      default_title: 0,
+    };
+    for (const src of sources) counts[`source:${src.id}`] = 0;
+    for (const host of extraHosts) counts[`host:${host}`] = 0;
+
+    for (const item of queue) {
+      if (isTelegramQueueItem(item)) counts.telegram_bot++;
+      if (isDefaultTitleItem(item)) counts.default_title++;
+      let matchedSrc = false;
+      for (const src of sources) {
+        if (matchesSourceWebsite(item, src)) {
+          counts[`source:${src.id}`]++;
+          matchedSrc = true;
+          break;
+        }
+      }
+      if (!matchedSrc && !isTelegramQueueItem(item)) {
+        const h = getSourceHost(item.source_post_url);
+        if (h && `host:${h}` in counts) counts[`host:${h}`]++;
+      }
+    }
+    return counts;
+  }, [queue, sources, extraHosts]);
+
+  const filteredQueue = useMemo(() => {
+    if (queueFilter === 'all') return queue;
+    if (queueFilter === 'telegram_bot') {
+      return queue.filter(isTelegramQueueItem);
+    }
+    if (queueFilter === 'default_title') {
+      return queue.filter(isDefaultTitleItem);
+    }
+    if (queueFilter.startsWith('source:')) {
+      const srcId = queueFilter.slice('source:'.length);
+      const src = sources.find((s) => s.id === srcId);
+      return src ? queue.filter((item) => matchesSourceWebsite(item, src)) : queue;
+    }
+    if (queueFilter.startsWith('host:')) {
+      const host = queueFilter.slice('host:'.length);
+      return queue.filter((item) => !isTelegramQueueItem(item) && getSourceHost(item.source_post_url) === host);
+    }
+    return queue;
+  }, [queue, queueFilter, sources]);
+
+  const numericPageSize =
+    pageSize === 'all' ? Math.max(filteredQueue.length, 1) : Number(pageSize);
+  const totalPages =
+    pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filteredQueue.length / numericPageSize));
 
   useEffect(() => {
     if (currentPage > totalPages) {
@@ -137,10 +227,10 @@ export function DashboardView({
   }, [currentPage, totalPages]);
 
   const visibleQueue = useMemo(() => {
-    if (pageSize === 'all') return queue;
+    if (pageSize === 'all') return filteredQueue;
     const start = (currentPage - 1) * numericPageSize;
-    return queue.slice(start, start + numericPageSize);
-  }, [queue, pageSize, currentPage, numericPageSize]);
+    return filteredQueue.slice(start, start + numericPageSize);
+  }, [filteredQueue, pageSize, currentPage, numericPageSize]);
 
   const uploadedCount = queue.filter((q) => q.upload_status === 'uploaded').length;
   const postedCount = queue.filter((q) => q.telegram_status === 'posted').length;
@@ -415,7 +505,10 @@ export function DashboardView({
       <section className="overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f1623]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold text-white">Video Queue ({queue.length})</h2>
+            <h2 className="text-sm font-bold text-white">
+              Video Queue ({filteredQueue.length}
+              {queueFilter !== 'all' ? ` / ${queue.length}` : ''})
+            </h2>
             <span className="hidden text-[11px] text-slate-500 sm:inline">Static thumbnails only</span>
           </div>
 
@@ -434,9 +527,63 @@ export function DashboardView({
               <option value="20">20</option>
               <option value="50">50</option>
               <option value="100">100</option>
-              <option value="all">All ({queue.length})</option>
+              <option value="all">All ({filteredQueue.length})</option>
             </select>
           </div>
+        </div>
+
+        {/* Source & Default Title Filter Bar */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800/80 bg-[#0b1120]/60 px-4 py-2.5 sm:px-5">
+          {[
+            { id: 'all', label: 'All', count: filterCounts.all ?? queue.length },
+            ...sources.map((src) => ({
+              id: `source:${src.id}`,
+              label: src.name,
+              count: filterCounts[`source:${src.id}`] ?? 0,
+            })),
+            ...extraHosts.map((host) => ({
+              id: `host:${host}`,
+              label: host,
+              count: filterCounts[`host:${host}`] ?? 0,
+            })),
+            { id: 'telegram_bot', label: 'Telegram Bot', count: filterCounts.telegram_bot ?? 0 },
+            { id: 'default_title', label: 'Default Title', count: filterCounts.default_title ?? 0 },
+          ].map((opt) => {
+            const active = queueFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setQueueFilter(opt.id);
+                  setCurrentPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  active
+                    ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                    : 'border-slate-800 bg-[#090d16] text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <span>{opt.label}</span>
+                <span className="rounded-full bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-slate-400">
+                  {opt.count}
+                </span>
+              </button>
+            );
+          })}
+          {queueFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => {
+                setQueueFilter('all');
+                setCurrentPage(1);
+              }}
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <X className="h-3 w-3" />
+              Reset
+            </button>
+          )}
         </div>
 
         {/* Mobile Stacked Cards */}
@@ -726,12 +873,12 @@ export function DashboardView({
           </table>
         </div>
 
-        {pageSize !== 'all' && queue.length > 0 && (
+        {pageSize !== 'all' && filteredQueue.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 bg-[#0b1120] px-4 py-3 text-xs sm:px-5">
             <span className="text-slate-400">
               Page <strong className="text-white">{currentPage}</strong> of{' '}
               <strong className="text-white">{totalPages}</strong> • Total{' '}
-              <strong className="text-white">{queue.length}</strong> videos
+              <strong className="text-white">{filteredQueue.length}</strong> videos
             </span>
             <div className="flex items-center gap-2">
               <button
